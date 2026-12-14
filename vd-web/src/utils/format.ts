@@ -1,0 +1,120 @@
+import type { Cell, ValueForm } from '@/api/types'
+
+const num = (v?: number | null): string => {
+  if (v === null || v === undefined) return ''
+  const rounded = Math.round(v * 1e6) / 1e6
+  return String(rounded)
+}
+
+/** 一个格值的展示文本。判定、导出、表格里都用它，保证"看到的一样"。 */
+export function formatCell(cell?: Cell | null, unit?: string | null): string {
+  if (!cell) return ''
+  const u = unit ? ` ${unit}` : ''
+  switch (cell.value_form) {
+    case 'plain':
+      return `${num(cell.num_min ?? cell.num_max)}${u}`
+    case 'lte':
+      return `≤ ${num(cell.num_max)}${u}`
+    case 'gte':
+      return `≥ ${num(cell.num_min)}${u}`
+    case 'pm': {
+      const mid = ((cell.num_min ?? 0) + (cell.num_max ?? 0)) / 2
+      const tol = ((cell.num_max ?? 0) - (cell.num_min ?? 0)) / 2
+      return `${num(mid)} ± ${num(Math.abs(tol))}${u}`
+    }
+    case 'range_closed':
+      return `[${num(cell.num_min)}, ${num(cell.num_max)}]${u}`
+    case 'range_lo_open':
+      return `(${num(cell.num_min)}, ${num(cell.num_max)}]${u}`
+    case 'range_hi_open':
+      return `[${num(cell.num_min)}, ${num(cell.num_max)})${u}`
+    case 'formula_gte':
+      return cell.text_value || `≥ ${num(cell.num_min)}${u}`
+    case 'text':
+      return cell.text_value ?? ''
+    default:
+      return ''
+  }
+}
+
+export const FORM_OPTIONS: Array<{ value: ValueForm; label: string }> = [
+  { value: 'plain', label: '纯数值' },
+  { value: 'lte', label: '≤ 上限' },
+  { value: 'gte', label: '≥ 下限' },
+  { value: 'pm', label: 'x ± y' },
+  { value: 'range_closed', label: '[a, b]' },
+  { value: 'range_lo_open', label: '(a, b]' },
+  { value: 'range_hi_open', label: '[a, b)' },
+  { value: 'text', label: '纯文本' },
+]
+
+/** 编辑器的两个输入框按值形式换标签：少一个概念，用户就少一次判断。 */
+export function formFieldLabels(form: ValueForm): [string, string] | null {
+  switch (form) {
+    case 'plain':
+      return ['数值', '']
+    case 'lte':
+      return ['上限', '']
+    case 'gte':
+      return ['下限', '']
+    case 'pm':
+      return ['中心值', '公差']
+    case 'range_closed':
+    case 'range_lo_open':
+    case 'range_hi_open':
+      return ['下界', '上界']
+    default:
+      return null
+  }
+}
+
+/** 编辑器输入 → 落库三元组。转换只在这里发生一次。 */
+export function toCell(form: ValueForm, a: string, b: string, text?: string): Cell {
+  const x = a.trim() === '' ? null : Number(a)
+  const y = b.trim() === '' ? null : Number(b)
+  switch (form) {
+    case 'plain':
+      return { value_form: 'plain', num_min: x, num_max: x }
+    case 'lte':
+      return { value_form: 'lte', num_max: x }
+    case 'gte':
+      return { value_form: 'gte', num_min: x }
+    case 'pm':
+      return {
+        value_form: 'pm',
+        num_min: x === null || y === null ? null : x - Math.abs(y),
+        num_max: x === null || y === null ? null : x + Math.abs(y),
+      }
+    case 'range_closed':
+    case 'range_lo_open':
+    case 'range_hi_open':
+      return { value_form: form, num_min: x, num_max: y }
+    default:
+      return { value_form: 'text', text_value: text ?? '' }
+  }
+}
+
+/** 格值 → 编辑器初值（反向转换，用于回填） */
+export function fromCell(cell?: Cell | null): { form: ValueForm; a: string; b: string; text: string } {
+  if (!cell) return { form: 'plain', a: '', b: '', text: '' }
+  const f = cell.value_form
+  if (f === 'plain') return { form: f, a: num(cell.num_min ?? cell.num_max), b: '', text: '' }
+  if (f === 'lte') return { form: f, a: num(cell.num_max), b: '', text: '' }
+  if (f === 'gte') return { form: f, a: num(cell.num_min), b: '', text: '' }
+  if (f === 'pm') {
+    const mid = ((cell.num_min ?? 0) + (cell.num_max ?? 0)) / 2
+    const tol = Math.abs(((cell.num_max ?? 0) - (cell.num_min ?? 0)) / 2)
+    return { form: f, a: num(mid), b: num(tol), text: '' }
+  }
+  if (f === 'text') return { form: f, a: '', b: '', text: cell.text_value ?? '' }
+  return { form: f, a: num(cell.num_min), b: num(cell.num_max), text: '' }
+}
+
+export const VERDICT_LABEL: Record<string, string> = {
+  COMPETITIVE: '有竞争力',
+  NON_COMPETITIVE: '无竞争力',
+  L: 'L',
+  A: 'A',
+  C: 'C',
+  U: 'U',
+}

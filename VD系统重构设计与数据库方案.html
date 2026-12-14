@@ -1,0 +1,740 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VD 项目管理系统 · 重构设计与数据库方案</title>
+<style>
+  :root{
+    --ink:#14171f; --ink-2:#3d4553; --ink-3:#6b7686;
+    --line:#e3e7ee; --bg:#f6f7f9; --card:#ffffff;
+    --brand:#2b5cff; --brand-soft:#eef2ff;
+    --ok:#0f9d58; --warn:#d9822b; --bad:#d64545;
+    --mono:ui-monospace,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{
+    margin:0; background:var(--bg); color:var(--ink);
+    font:15px/1.72 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  .wrap{display:grid; grid-template-columns:250px minmax(0,1fr); gap:40px; max-width:1280px; margin:0 auto; padding:0 28px}
+  /* ---------- nav ---------- */
+  nav{position:sticky; top:0; align-self:start; height:100vh; overflow-y:auto; padding:34px 0 60px; font-size:13.5px}
+  nav .brand{font-weight:700; letter-spacing:.02em; font-size:15px; margin-bottom:4px}
+  nav .ver{color:var(--ink-3); font-size:12px; margin-bottom:22px}
+  nav a{display:block; color:var(--ink-2); text-decoration:none; padding:5px 10px; border-left:2px solid transparent; border-radius:0 6px 6px 0}
+  nav a:hover{background:#eef1f6; color:var(--ink)}
+  nav a.sub{padding-left:22px; color:var(--ink-3); font-size:12.5px}
+  nav .grp{margin-top:16px; color:var(--ink-3); font-size:11px; letter-spacing:.14em; text-transform:uppercase; padding:0 10px 6px}
+  /* ---------- content ---------- */
+  main{padding:44px 0 120px; min-width:0}
+  h1{font-size:31px; line-height:1.28; margin:0 0 10px; letter-spacing:-.01em}
+  .lede{color:var(--ink-2); font-size:16px; max-width:74ch; margin:0 0 26px}
+  h2{font-size:21px; margin:56px 0 6px; padding-top:14px; border-top:1px solid var(--line); letter-spacing:-.01em}
+  h2 .num{color:var(--brand); font-variant-numeric:tabular-nums; margin-right:10px; font-size:15px; font-family:var(--mono)}
+  h3{font-size:16px; margin:30px 0 8px}
+  h4{font-size:14px; margin:20px 0 6px; color:var(--ink-2)}
+  p{margin:10px 0}
+  ul,ol{margin:10px 0; padding-left:22px}
+  li{margin:5px 0}
+  code{font-family:var(--mono); font-size:.88em; background:#eef1f6; padding:1px 5px; border-radius:4px; color:#1f2937}
+  pre{background:#101521; color:#dbe3f0; padding:16px 18px; border-radius:10px; overflow-x:auto; font-family:var(--mono); font-size:12.5px; line-height:1.62; margin:14px 0}
+  pre .c{color:#7d8ba3}
+  pre .k{color:#8ab4ff}
+  pre .s{color:#a5e3a0}
+  table{width:100%; border-collapse:collapse; margin:14px 0; font-size:13.5px; background:var(--card)}
+  th,td{text-align:left; padding:9px 12px; border-bottom:1px solid var(--line); vertical-align:top}
+  th{background:#f0f3f8; font-weight:600; font-size:12.5px; color:var(--ink-2); white-space:nowrap}
+  tbody tr:last-child td{border-bottom:none}
+  td code{background:#f1f4f9}
+  .card{background:var(--card); border:1px solid var(--line); border-radius:12px; padding:18px 20px; margin:16px 0}
+  .grid2{display:grid; grid-template-columns:1fr 1fr; gap:14px}
+  .grid3{display:grid; grid-template-columns:repeat(3,1fr); gap:14px}
+  .kpi{background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px 16px}
+  .kpi .n{font-size:24px; font-weight:700; font-variant-numeric:tabular-nums; letter-spacing:-.02em}
+  .kpi .l{color:var(--ink-3); font-size:12px; margin-top:2px}
+  .tag{display:inline-block; font-size:11.5px; padding:1px 8px; border-radius:999px; background:var(--brand-soft); color:#20399e; font-weight:600; margin-right:6px}
+  .tag.g{background:#e8f6ee; color:#0b6b3d}
+  .tag.r{background:#fdecec; color:#a02525}
+  .tag.o{background:#fdf1e3; color:#8a5311}
+  .note{border-left:3px solid var(--brand); background:#f4f7ff; padding:12px 16px; border-radius:0 8px 8px 0; margin:16px 0; font-size:14px}
+  .warnbox{border-left:3px solid var(--warn); background:#fdf7ef; padding:12px 16px; border-radius:0 8px 8px 0; margin:16px 0; font-size:14px}
+  .layers{display:grid; gap:10px; margin:18px 0}
+  .layer{border:1px solid var(--line); border-radius:10px; padding:12px 16px; background:var(--card)}
+  .layer b{display:block; font-size:13.5px}
+  .layer span{color:var(--ink-3); font-size:12.5px}
+  .layer.l1{background:#f8faff; border-color:#cfd9ff}
+  .layer.l2{background:#f7fcfa; border-color:#c9e8d8}
+  .layer.l3{background:#fffdf6; border-color:#f0e2c4}
+  .layer.l4{background:#fbf8ff; border-color:#e3d8f6}
+  .flow{display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:14px 0; font-size:13px}
+  .flow .box{background:var(--card); border:1px solid var(--line); border-radius:8px; padding:7px 11px}
+  .flow .ar{color:var(--ink-3)}
+  .foot{margin-top:64px; color:var(--ink-3); font-size:12.5px; border-top:1px solid var(--line); padding-top:18px}
+  @media (max-width:900px){
+    .wrap{grid-template-columns:1fr; gap:0; padding:0 18px}
+    nav{position:static; height:auto; border-bottom:1px solid var(--line); padding:18px 0}
+    nav a{display:inline-block; border-left:none; border-radius:6px}
+    .grid2,.grid3{grid-template-columns:1fr}
+    main{padding-top:24px}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<nav>
+  <div class="brand">VD 项目管理系统</div>
+  <div class="ver">重构设计 · 后端与数据库</div>
+
+  <div class="grp">结论</div>
+  <a href="#tldr">一页看完</a>
+  <a href="#legacy">旧系统五类病灶</a>
+
+  <div class="grp">架构</div>
+  <a href="#arch">三层 + 视图常量</a>
+  <a href="#structure">结构层</a>
+  <a href="#value">值层</a>
+  <a href="#version">版本层</a>
+
+  <div class="grp">业务</div>
+  <a href="#planning">开发策划</a>
+  <a href="#target">目标定义装配</a>
+  <a href="#verdict">判定与公式</a>
+
+  <div class="grp">落地</div>
+  <a href="#tables">表清单</a>
+  <a href="#api">API 清单</a>
+  <a href="#extend">扩展演练</a>
+  <a href="#pg">SQLite → PG</a>
+  <a href="#fe">前端对接</a>
+  <a href="#run">目录与运行</a>
+  <a href="#next">边界与路线</a>
+</nav>
+
+<main>
+
+<h1>VD 项目管理系统：把「页面」从数据库里拆出去</h1>
+<p class="lede">
+  旧系统最大的问题不是代码脏，而是<strong>把界面形状烧进了表结构</strong>：一页一张表、一个组件一列、
+  一个下拉编码成一串字符串。只要平台换一套悬架、接口多一个衬套方向，就得改表、改迁移、改前端。
+  这套设计把「有哪些行、有哪些字段」变成<em>数据</em>，把「怎么摆、怎么判」变成<em>代码常量</em>，
+  值只落一张表。结果是：加衬套、加方向、加阶段列都不用改表，换页面组件也不用改后端。
+</p>
+
+<div class="grid3">
+  <div class="kpi"><div class="n">32</div><div class="l">业务表（含 1 张统一值表）</div></div>
+  <div class="kpi"><div class="n">1 + 2</div><div class="l">值表 / 结构表（行 + 字段）</div></div>
+  <div class="kpi"><div class="n">31</div><div class="l">后端测试全绿</div></div>
+</div>
+
+<h2 id="tldr"><span class="num">01</span>一页看完</h2>
+
+<p>三句话概括新模型：</p>
+<ol>
+  <li><strong>结构是数据，不是表。</strong>平台接口给的 35 个模块（衬套、刚度、硬点、安装点刚度、弹簧、稳定杆…）全部落进
+    <code>structure_row</code> + <code>structure_field</code> 两张表；多一个衬套 = 多几行，不是多几列。</li>
+  <li><strong>值只有一张表。</strong><code>metric_value(revision_id, row_id, field_key, dim_key)</code> 一格一行。
+    「本项目 / 某台车 / 某阶段 / BDS」由 <code>dim_key</code> 区分，不再为每个页面各建一套值表。</li>
+  <li><strong>页面是读时装配出来的。</strong><code>GET /sub-projects/{id}/pages/{page_key}</code> 现场拼行、拼列、
+    算判定，返回一个可直接渲染的 payload。前端不需要知道表结构，后端不需要知道前端用表格还是卡片。</li>
+</ol>
+
+<div class="card">
+  <h4 style="margin-top:0">同一份引擎，两种数据来源</h4>
+  <table>
+    <thead><tr><th>页面</th><th>行从哪来</th><th>字段从哪来</th><th>换需求时改哪里</th></tr></thead>
+    <tbody>
+      <tr><td>目标定义（主观/客观 5 块）</td><td>体系常量模块 <code>sys_*</code>，行 = 指标 code（81 条）</td><td>只有一个 <code>target</code></td><td>加指标：插数据；调列：改 <code>views.py</code></td></tr>
+      <tr><td>平台模块（衬套/硬点…）</td><td>平台结构接口 JSON 同步</td><td>接口 <code>columns[].field</code>，中文名/单位带过来</td><td>接口新增衬套：调同步接口；不加一行代码</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<div class="note">
+<strong>关键取舍：</strong>字段元数据以接口为基线，但允许本地覆盖与补录。
+<code>structure_field.auto_label/auto_unit</code> 永远被同步覆盖；<code>label_zh/unit</code> 是本地覆盖；
+<code>source='local'</code> 的字段接口根本不认识，同步时不会被动到，也不会被删。
+这样既不会因为接口改个名字把中文名冲掉，也不会因为接口缺一个「备注刚度」就卡住业务。
+</div>
+
+<h2 id="legacy"><span class="num">02</span>旧系统五类病灶，逐条对症</h2>
+
+<p>从需求文档反推出来的旧实现，问题集中在五处。逐条给新方案，也说明<em>为什么不是简单打补丁</em>。</p>
+
+<table>
+  <thead><tr><th style="width:15%">病灶</th><th style="width:29%">旧做法</th><th style="width:22%">后果</th><th>新方案</th></tr></thead>
+  <tbody>
+    <tr>
+      <td><strong>页面即表</strong></td>
+      <td>目标定义一页 → 一套 <code>objective_row/column/cell</code>；每加一块面板加一张表</td>
+      <td>组件一换、页面一改版，表就废了。用户已经明确「页面只是暂时这么摆」</td>
+      <td>行/字段进结构层，值进唯一值表；页面在 <code>views.py</code> 里用常量描述（panel → module + 列角色 + 判定），换 UI 不动库</td>
+    </tr>
+    <tr>
+      <td><strong>版本双表互斥</strong></td>
+      <td>「活跃表 + 历史快照表」，靠前端 predicate 判断这一行属于哪个页面、要不要快照</td>
+      <td>每个实体两张表、字段白名单硬编码、快照表结构跟活跃表永远对不齐</td>
+      <td><code>revision</code> 一等实体，所有业务表挂 <code>revision_id</code>；草稿唯一由部分索引保证；发布即冻结，升版靠克隆</td>
+    </tr>
+    <tr>
+      <td><strong>枚举编码成字符串</strong></td>
+      <td><code>"视同E2"</code>、<code>"借用|项目|子项目"</code>、换行拼接多选、<code>"≤3.5"</code>、<code>"[3,5)"</code>、<code>"y=(ax+b)±c,y&gt;=d"</code></td>
+      <td>查询靠 <code>LIKE</code>，判定靠正则剥字符串，前端后端各写一遍解析必然漂移</td>
+      <td>三态 → <code>state + ref_id</code>；多选 → 一行一个方向；目标形式 → <code>value_form + num_min/num_max</code>，判定直接用数</td>
+    </tr>
+    <tr>
+      <td><strong>结论铺平进数据行</strong></td>
+      <td>竞争力/LACU 结论作为 <code>type='目标竞争力判定'</code> 的独立行存库</td>
+      <td>输入一改结论就过期；同一格既是数据又是结论，改一处漏一处</td>
+      <td>判定是纯函数 <code>verdict.py</code>，读时算；落库期要固化的场景（BDS）才写回，且口径同一份代码</td>
+    </tr>
+    <tr>
+      <td><strong>设置表跨用户共享</strong></td>
+      <td>「引用版本设置表」按本页版本记忆，切版要「套用该版本记住的引用版」</td>
+      <td>别人改了设置会影响你；历史版本回看拿不到当时的引用</td>
+      <td>引用钉在版本上：<code>revision_ref_pin</code> 挂在 <code>revision</code>，发布即冻结</td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="warnbox">
+<strong>被砍掉的东西（按你的要求）：</strong>平台设置整包替换（改为结构同步 + 本地覆盖）、
+数据对比页、保存/导出文档、旧版「版本升级」交互（改为草稿 → 发布 → 自动开下一草稿）。
+平台目标、目标分解、虚拟调校、实车验证本轮不做，但表结构已经给它们留了位置（<code>stage:*</code> 维度、<code>checklist</code> 矩阵）。
+</div>
+
+<h2 id="arch"><span class="num">03</span>三层架构 + 视图常量</h2>
+
+<div class="layers">
+  <div class="layer l1"><b>① 结构层 structure_*</b><span>外部 JSON 的镜像：有哪些行、每行有哪些字段、中文名和单位。不解释业务，衬套和硬点只是 module_key 不同的行集合。</span></div>
+  <div class="layer l2"><b>② 值层 metric_value</b><span>全系统唯一一张值表。一行 = 一个（版本, 行, 字段, 维度）的格值，含值形式与上下界。</span></div>
+  <div class="layer l3"><b>③ 业务实体层</b><span>强类型，不用 EAV：平台/车型主数据、项目、开发策划（调校策划、工作阶段策划、节点）、附件、备注。</span></div>
+  <div class="layer l4"><b>④ 视图层（代码常量）</b><span>views.py：页面 = 面板列表，面板 = 模块 + 列角色 + 是否可编辑 + 判定方式。装配逻辑在 pageview.py。</span></div>
+</div>
+
+<div class="flow">
+  <span class="box">平台结构接口 JSON</span><span class="ar">→</span>
+  <span class="box">structure_snapshot（原样）</span><span class="ar">→</span>
+  <span class="box">structure_row / structure_field</span><span class="ar">→</span>
+  <span class="box">views.py 组装面板</span><span class="ar">→</span>
+  <span class="box">pageview 拼 payload</span><span class="ar">→</span>
+  <span class="box">Vue 渲染</span>
+</div>
+
+<p>把「结构」和「视图」分开的直接收益：<strong>同一个模块可以出现在多个页面、多种布局里</strong>。
+衬套刚度今天以「行=衬套、列=字段×车」出现，明天想按「行=刚度项、列=衬套」展示，只改 <code>views.py</code> 里
+<code>layout</code> 的取值，数据和接口一个字节都不动。</p>
+
+<h2 id="structure"><span class="num">04</span>结构层：把接口 JSON 变成可查询的行</h2>
+
+<h3>4.1 三张表</h3>
+
+<table>
+  <thead><tr><th>表</th><th>作用</th><th>关键列</th></tr></thead>
+  <tbody>
+    <tr><td><code>structure_snapshot</code></td><td>接口返回的整包原样存档，只追加</td><td><code>schema_version</code>、<code>payload</code>(JSON)、<code>fetched_at</code></td></tr>
+    <tr><td><code>structure_row</code></td><td>行实例（一个衬套、一个硬点、一个指标）</td><td><code>owner_key</code>、<code>module_key</code>、<code>section_key</code>、<code>row_key</code>、<code>attrs</code>(JSON)</td></tr>
+    <tr><td><code>structure_field</code></td><td>字段元数据（一行字段，跨所有行共享）</td><td><code>module_key + field_key</code> 唯一、<code>auto_*</code>、<code>label_zh/unit</code>、<code>direction</code>、<code>source</code></td></tr>
+  </tbody>
+</table>
+
+<h4>为什么 row 用 <code>owner_key</code> 而不是可空外键</h4>
+<p>行有两种归属：平台（<code>owner_key = platform.id</code>）和体系常量（<code>owner_key = '__system__'</code>）。
+如果用 <code>platform_id</code> 可空列参与唯一约束，SQLite 和 PostgreSQL 都不会把两行 <code>NULL</code> 视为重复
+（SQL 标准行为：<code>NULL != NULL</code>），去重直接失效。用一列非空字符串兜住，唯一约束才真正生效：</p>
+
+<pre><span class="k">UNIQUE</span>(owner_key, module_key, section_key, row_key)
+<span class="c">-- ('&lt;platform-id&gt;', 'bushingStiffness', '', 'DB_FB')</span>
+<span class="c">-- ('__system__',    'sys_obj_ride',     '', 'ride_impact_hardness')</span></pre>
+
+<h4>字段的「覆盖 + 补录」双轨</h4>
+<table>
+  <thead><tr><th>列</th><th>谁写</th><th>同步时</th></tr></thead>
+  <tbody>
+    <tr><td><code>auto_label / auto_unit</code></td><td>接口同步</td><td>整体覆盖，永远反映接口当前值</td></tr>
+    <tr><td><code>label_zh / unit</code></td><td>本地人工</td><td>保留不动（业务改了叫法不被冲掉）</td></tr>
+    <tr><td><code>source='local'</code> 的整行字段</td><td>本地补录</td><td>不参与同步，不会被删除</td></tr>
+  </tbody>
+</table>
+<p>读取时统一走 <code>display_label = label_zh or auto_label or field_key</code>，前端永远只看到最终展示名。</p>
+
+<h3>4.2 同步算法（幂等，可反复执行）</h3>
+
+<pre><span class="k">def</span> sync(session, platform_id, payload):
+    snapshot(payload)                       <span class="c"># 原样存档，用于 schemaVersion 回溯</span>
+    <span class="k">for</span> module <span class="k">in</span> payload[<span class="s">"modules"</span>]:
+        fields = seen_fields[module.key]    <span class="c"># 接口声明的字段（含 direction / unit）</span>
+        <span class="k">for</span> f <span class="k">in</span> fields:
+            upsert_field(module, f.key, f.label, f.unit,
+                         direction=f.direction, source=<span class="s">"external"</span>)
+        <span class="c"># 行：按 (owner, module, section, row_key) upsert，attrs 覆盖</span>
+        <span class="k">for</span> row <span class="k">in</span> module.rows:
+            upsert_row(platform_id, module, row)
+        <span class="c"># 接口这次没给的 external 字段 → is_active=False（不物理删，历史值还在）</span>
+        deactivate_missing(module, fields)
+</pre>
+
+<p>三个刻意的选择：</p>
+<ul>
+  <li><strong>行不物理删</strong>，只置 <code>is_active=False</code>。接口改版删掉一个衬套，历史版本里的值仍然可读。</li>
+  <li><strong>字段不物理删</strong>，理由同上；<code>source='local'</code> 的字段完全不进入 <code>deactivate_missing</code>。</li>
+  <li><strong>快照不解析</strong>。出问题能拿两个 <code>schema_version</code> 的原始 JSON 做 diff，不依赖任何转换逻辑正确。</li>
+</ul>
+
+<h2 id="value"><span class="num">05</span>值层：一张表装下所有格值</h2>
+
+<pre><span class="k">CREATE TABLE</span> metric_value (
+  id           TEXT <span class="k">PRIMARY KEY</span>,
+  revision_id  TEXT <span class="k">NOT NULL REFERENCES</span> revision(id) <span class="k">ON DELETE CASCADE</span>,
+  scope_type   TEXT <span class="k">NOT NULL</span>,       <span class="c">-- project / sub_target</span>
+  row_id       TEXT <span class="k">NOT NULL REFERENCES</span> structure_row(id),
+  field_key    TEXT <span class="k">NOT NULL</span>,       <span class="c">-- target / x / y / static / actual ...</span>
+  dim_key      TEXT <span class="k">NOT NULL</span>,       <span class="c">-- project / vehicle:&lt;id&gt; / stage:s0 / bds</span>
+  value_form   TEXT <span class="k">NOT NULL</span>,       <span class="c">-- plain/lte/gte/pm/range_*/formula_gte/text</span>
+  num_min      NUMERIC(18,6),
+  num_max      NUMERIC(18,6),
+  text_value   TEXT,
+  unit         TEXT,
+  updated_by   TEXT,
+  updated_at   TIMESTAMPTZ <span class="k">NOT NULL</span>,
+  <span class="k">UNIQUE</span>(revision_id, row_id, field_key, dim_key)
+);</pre>
+
+<h3>5.1 值形式：把字符串语法彻底干掉</h3>
+<table>
+  <thead><tr><th>业务写法</th><th>value_form</th><th>num_min</th><th>num_max</th></tr></thead>
+  <tbody>
+    <tr><td>8.0</td><td><code>plain</code></td><td>8.0</td><td>8.0</td></tr>
+    <tr><td>≤ 3.5</td><td><code>lte</code></td><td>—</td><td>3.5</td></tr>
+    <tr><td>≥ 1.92</td><td><code>gte</code></td><td>1.92</td><td>—</td></tr>
+    <tr><td>11.6 ± 0.2</td><td><code>pm</code></td><td>11.4</td><td>11.8</td></tr>
+    <tr><td>[3, 5]</td><td><code>range_closed</code></td><td>3</td><td>5</td></tr>
+    <tr><td>(3, 5]</td><td><code>range_lo_open</code></td><td>3</td><td>5</td></tr>
+    <tr><td>[3, 5)</td><td><code>range_hi_open</code></td><td>3</td><td>5</td></tr>
+    <tr><td>y=(ax+b)±c, y≥d</td><td><code>formula_gte</code></td><td>max(ax+b−c, d)</td><td>ax+b+c</td></tr>
+    <tr><td>纯文本备注</td><td><code>text</code></td><td>—</td><td>—</td></tr>
+  </tbody>
+</table>
+<p>区间开闭、公式下限仍然保留语义（<code>form</code>），但<strong>比较永远用两个数</strong>。
+旧系统那套「用正则从 <code>"≤3.5"</code> 里剥数字」的代码彻底消失，判定函数里没有一处字符串解析。</p>
+
+<h3>5.2 dim_key 约定</h3>
+<table>
+  <thead><tr><th>dim_key</th><th>含义</th><th>谁能写</th></tr></thead>
+  <tbody>
+    <tr><td><code>project</code></td><td>本项目目标值</td><td>有编辑权限的用户（草稿期内）</td></tr>
+    <tr><td><code>vehicle:&lt;vehicle_id&gt;</code></td><td>某台对标车（基础车 / 核心竞品 / 市场 / 其他）</td><td>同上</td></tr>
+    <tr><td><code>stage:&lt;code&gt;</code></td><td>某阶段实测/仿真值（N 版、S0、SOP…）</td><td>后续阶段页用，本轮只读展示</td></tr>
+    <tr><td><code>bds</code></td><td>BDS 衍生指标（由质心高 + 驾驶风格算出）</td><td>只由 <code>bds-fill</code> 写</td></tr>
+  </tbody>
+</table>
+<p><code>dim_key</code> 是字符串而不是外键，是这里唯一一处刻意的弱约束：阶段是体系常量、车是业务实体、项目是隐含值，
+如果拆成三列外键会变成三列都可空的稀疏表。字符串 + 应用层校验换来一张干净的表，代价是写接口时要做白名单校验
+（已在 <code>pageview.write_cells</code> 里做）。</p>
+
+<div class="note">
+<strong>由此得到的一个硬指标：</strong>接口新增一种衬套、多一个刚度方向、加一个 S3 调校后列，
+数据库层面都是「多几行 <code>metric_value</code>」。这套设计里没有任何迁移是因为业务数据变了才要跑的。
+</div>
+
+<h2 id="version"><span class="num">06</span>版本层：替代双表互斥</h2>
+
+<pre><span class="k">CREATE TABLE</span> revision (
+  id           TEXT <span class="k">PRIMARY KEY</span>,
+  scope_type   TEXT <span class="k">NOT NULL</span>,   <span class="c">-- project（开发策划整页） / sub_target（目标定义按子项目）</span>
+  scope_id     TEXT <span class="k">NOT NULL</span>,
+  rev_no       INTEGER <span class="k">NOT NULL</span>,
+  status       TEXT <span class="k">NOT NULL</span>,   <span class="c">-- draft / published / superseded</span>
+  reason       TEXT,              <span class="c">-- 第 2 版起发布必填</span>
+  based_on_revision_id TEXT,
+  <span class="k">UNIQUE</span>(scope_type, scope_id, rev_no)
+);
+<span class="k">CREATE UNIQUE INDEX</span> uq_revision_one_draft
+  <span class="k">ON</span> revision(scope_type, scope_id)
+  <span class="k">WHERE</span> status = <span class="s">'draft'</span>;   <span class="c">-- SQLite / PostgreSQL 都支持</span></pre>
+
+<h3>6.1 两条版本轨，正好复刻旧系统意图</h3>
+<ul>
+  <li><code>scope_type='project'</code>：开发策划整页一条轨。主表 + 子项目 + 调校策划 + 阶段矩阵 + 节点，一起升版。</li>
+  <li><code>scope_type='sub_target'</code>：目标定义按子项目一条轨。E1 升 V3 不影响 E2。</li>
+</ul>
+<p>旧系统靠「字段白名单 + 前端 predicate」判断某行属于哪条轨；新系统靠<strong>表属于哪条轨</strong>——表名即归属，
+不可能写错。这是那个 300 行白名单消失的原因。</p>
+
+<h3>6.2 写操作的三条规则</h3>
+<ol>
+  <li><strong>写必须先有草稿。</strong><code>require_draft()</code> 找不到草稿就建一条，并把最新已发布版整页克隆过来
+    （值、行、来源、备注全克隆，<code>based_on_revision_id</code> 记来源）。用户体感是「打开就能改」，
+    不需要点「开始编辑」。</li>
+  <li><strong>已发布不可改。</strong>PATCH/PUT 打到 published 版本返回 <code>409</code>，提示先升版。</li>
+  <li><strong>发布即冻结 + 自动准备下一版。</strong><code>publish</code> 把 status 置 published、记时间与人；
+    第 2 版起必须给 <code>reason</code>。发布后不自动开新草稿——下次写操作时按需克隆，避免空版本堆积。</li>
+</ol>
+
+<h3>6.3 引用钉（替代共享设置表）</h3>
+<p>目标定义要引用某个开发策划版本算 BDS、算竞争力。</p>
+<pre><span class="k">CREATE TABLE</span> revision_ref_pin (
+  revision_id      TEXT <span class="k">PRIMARY KEY REFERENCES</span> revision(id),
+  ref_scope_type   TEXT <span class="k">NOT NULL</span>,   <span class="c">-- project</span>
+  ref_scope_id     TEXT <span class="k">NOT NULL</span>,
+  ref_revision_id  TEXT <span class="k">NOT NULL</span>
+);</pre>
+<p>引用是<em>版本的一个属性</em>，不是用户的偏好设置。于是：回看 V2 时天然看到 V2 当时钉的开发策划 V1，
+不会被别人后来的改动污染；发布后引用随版本冻结，改引用必须走升版——这正是「影响性能目标的口径要留痕」的要求。</p>
+<p>还支持 <code>?ref_revision=xxx</code> 做临时预览：用另一版开发策划重新装配页面，不落库。</p>
+
+<h2 id="planning"><span class="num">07</span>开发策划：22 列宽表 → 阶段 × 事项矩阵</h2>
+
+<p>旧系统的「工作阶段策划」是一张 22 列的宽表，每列一个事项，值是「是 / 否 / 视同 X / 不涉及」。
+再加 6 张「进程管控表」，本质是同一件事的重复。新模型统一成矩阵：</p>
+
+<pre><span class="k">CREATE TABLE</span> checklist (
+  id, revision_id, sub_project_id,
+  kind        TEXT,      <span class="c">-- work_stage / process_control</span>
+  stage_code  TEXT,      <span class="c">-- process_control 用；work_stage 为 NULL</span>
+  category    TEXT,      <span class="c">-- Ⅰ/Ⅱ/Ⅲ 类</span>
+  <span class="k">UNIQUE</span>(revision_id, sub_project_id, kind, stage_code)
+);
+<span class="k">CREATE TABLE</span> checklist_item (
+  id, checklist_id, item_code,
+  state             TEXT,   <span class="c">-- yes / no / same / na</span>
+  ref_sub_project_id TEXT,  <span class="c">-- 「视同 E2」指向真实子项目，不再是字符串</span>
+  note              TEXT,
+  <span class="k">UNIQUE</span>(checklist_id, item_code)
+);</pre>
+
+<p>收益很直接：</p>
+<ul>
+  <li><strong>事项加减不改表。</strong>明年多一项「轮胎滚动阻力验证」，插一行数据。</li>
+  <li><strong>「一键视同」变成一次 UPDATE。</strong><code>POST /planning/checklists/{id}/assume-same</code> 批量把整行置
+    <code>state='same'</code> 并指向来源子项目；旧系统要拼接字符串。</li>
+  <li><strong>查询变简单。</strong>「哪些车还没做 K&amp;C 测试」= <code>WHERE item_code='kc_test' AND state!='yes'</code>。</li>
+</ul>
+
+<h3>7.1 调校策划：一张主表 + 四张 1:1 子表</h3>
+<p>四个领域（减振器 / 弹簧稳定杆 / 轮胎 / 转向）的列各 3–4 个，共享列（结果四态、借用来源、策划逻辑）完全一样。
+既不该做 30 列稀疏宽表，也不该做 EAV。用「主表放共享列 + 1:1 子表放领域列」，查询一次 join，前端一次拿到：</p>
+
+<pre>tuning_plan(revision_id, sub_project_id, domain, seq,
+            result_kind,          <span class="c">-- new / borrow / same / other</span>
+            result_ref_project_id, result_ref_sub_project_id,
+            result_note, logic_note)
+   ├─ tuning_plan_damper(plan_id PK, damper_type, valve_type, valve_version, supplier)
+   ├─ tuning_plan_spring_stabilizer(plan_id PK, spring_type, spring_supplier, stabilizer_type, stabilizer_supplier)
+   ├─ tuning_plan_tire(plan_id PK, front_tire_spec, front_supplier, rear_tire_spec, rear_supplier)
+   └─ tuning_plan_steering(plan_id PK, model, hardware_supplier, software_supplier)</pre>
+
+<h3>7.2 节点：三态日期</h3>
+<pre>milestone_item(plan_id, node_code, state, date_value, ref_sub_project_id)
+<span class="c">-- state: date（填日期） / same（视同某子项目） / na（不涉及）</span></pre>
+<p>旧系统把「视同 E2」写进日期字段，导致任何时间轴计算都要先判断字符串前缀。现在日期列永远是真日期。</p>
+
+<h2 id="target"><span class="num">08</span>目标定义：一次请求返回一张可渲染的表</h2>
+
+<p><code>GET /api/v1/sub-projects/{sid}/pages/target-definition</code> 返回：</p>
+<pre>{
+  <span class="s">"page_key"</span>: <span class="s">"target-definition"</span>,
+  <span class="s">"revision"</span>: {<span class="s">"id"</span>:<span class="s">"..."</span>,<span class="s">"rev_no"</span>:2,<span class="s">"status"</span>:<span class="s">"draft"</span>,<span class="s">"is_editable"</span>:true},
+  <span class="s">"ref_pin"</span>: {<span class="s">"pinned"</span>:true,<span class="s">"ref_revision_id"</span>:<span class="s">"..."</span>},
+  <span class="s">"panels"</span>: [{
+     <span class="s">"key"</span>: <span class="s">"obj_handling"</span>,
+     <span class="s">"label"</span>: <span class="s">"操稳客观目标"</span>,
+     <span class="s">"layout"</span>: <span class="s">"metric_by_dim"</span>,
+     <span class="s">"fields"</span>: [{<span class="s">"field_key"</span>:<span class="s">"target"</span>,<span class="s">"label"</span>:<span class="s">"目标值"</span>,<span class="s">"unit"</span>:<span class="s">"deg/g"</span>}],
+     <span class="s">"columns"</span>: [
+        {<span class="s">"dim_key"</span>:<span class="s">"project"</span>,<span class="s">"label"</span>:<span class="s">"本项目"</span>,<span class="s">"role"</span>:<span class="s">"project"</span>,<span class="s">"readonly"</span>:false},
+        {<span class="s">"dim_key"</span>:<span class="s">"vehicle:xxx"</span>,<span class="s">"label"</span>:<span class="s">"比亚迪-汉"</span>,<span class="s">"role"</span>:<span class="s">"base"</span>},
+        {<span class="s">"dim_key"</span>:<span class="s">"vehicle:yyy"</span>,<span class="s">"label"</span>:<span class="s">"特斯拉-Model 3"</span>,<span class="s">"role"</span>:<span class="s">"core"</span>},
+        {<span class="s">"dim_key"</span>:<span class="s">"bds"</span>,<span class="s">"label"</span>:<span class="s">"BDS"</span>,<span class="s">"readonly"</span>:true}
+     ],
+     <span class="s">"rows"</span>: [{
+        <span class="s">"row_id"</span>:<span class="s">"..."</span>, <span class="s">"name"</span>:<span class="s">"侧倾梯度"</span>, <span class="s">"direction"</span>:<span class="s">"min"</span>,
+        <span class="s">"values"</span>: {<span class="s">"project"</span>: {...}, <span class="s">"vehicle:xxx"</span>: {...}, <span class="s">"bds"</span>: {...}},
+        <span class="s">"verdict"</span>: {<span class="s">"kind"</span>:<span class="s">"competitiveness"</span>,<span class="s">"value"</span>:<span class="s">"COMPETITIVE"</span>}
+     }]
+  }]
+}</pre>
+
+<h3>8.1 列的排序规则（沿用旧系统口径）</h3>
+<table>
+  <thead><tr><th>顺序</th><th>列</th><th>role</th></tr></thead>
+  <tbody>
+    <tr><td>0</td><td>本项目</td><td><code>project</code></td></tr>
+    <tr><td>1</td><td>基础车</td><td><code>base</code></td></tr>
+    <tr><td>1.5</td><td>其他基础车</td><td><code>base_other</code></td></tr>
+    <tr><td>2</td><td>核心竞品</td><td><code>core</code></td></tr>
+    <tr><td>3</td><td>市场竞品</td><td><code>market</code></td></tr>
+    <tr><td>4</td><td>其他竞品</td><td><code>other</code></td></tr>
+    <tr><td>5</td><td>BDS</td><td>—</td></tr>
+    <tr><td>90</td><td>阶段列（S0/S1…）</td><td>—</td></tr>
+  </tbody>
+</table>
+<p>旧系统靠 <code>type</code> 字符串前缀（<code>"base_1"</code>）判断角色再排序，现在列本身就是由 role 生成的：
+<code>role</code> 是数据，<code>label</code> 只是展示（默认取车名，比「市场竞品」更好认）。</p>
+
+<h3>8.2 车型来源是业务数据，不是页面配置</h3>
+<p><code>vehicle_source(revision_id, sub_project_id, role, seq, vehicle_id)</code>：
+选哪些车、谁是基础车、谁是核心竞品，是<strong>随版本冻结的业务决策</strong>，必须落库、必须能回看。
+它进了目标定义的版本轨，所以「V2 把 Model 3 从核心竞品换成海豹」这件事有据可查。
+至于这些车在表格里排第几列，那是 <code>views.py</code> 的事。</p>
+
+<h2 id="verdict"><span class="num">09</span>判定与公式：同一份代码服务展示与落库</h2>
+
+<p>旧系统的判定是「输入侧编码字符串 + 展示侧正则解析」，两边各写一遍就必然漂移。
+新系统 <code>verdict.py</code> 全是纯函数，输入是 <code>Value(form, num_min, num_max)</code>，输出是枚举。</p>
+
+<h3>9.1 代表值</h3>
+<table>
+  <thead><tr><th>direction</th><th>含义</th><th>代表值</th></tr></thead>
+  <tbody>
+    <tr><td><code>min</code></td><td>越小越好（转弯直径、侧倾梯度）</td><td><code>num_max</code>（取最不利端）</td></tr>
+    <tr><td><code>max</code></td><td>越大越好（主观评分、下限类）</td><td><code>num_min</code></td></tr>
+  </tbody>
+</table>
+
+<h3>9.2 目标竞争力</h3>
+<pre>本项目各车取最优  vs  核心竞品各车取最优
+min → 都取最小；max → 都取最大
+本项目 ≤ 竞品（min，容差 1e-9） 或 ≥ 竞品（max） ⇒ COMPETITIVE（持平算有竞争力）
+任一侧缺值 ⇒ None（单元格留空，不猜）</pre>
+
+<h3>9.3 LACU（仅主观面板）</h3>
+<pre>diff = 本项目最高分 − 核心竞品最高分
+diff ≥ 0.5 → L    ≥ 0.25 → A    ≥ 0 → C    否则 → U</pre>
+
+<h3>9.4 BDS 衍生指标</h3>
+<p>输入：质心高 <code>cg</code>（mm）+ 驾驶风格（运动/舒适）。<code>y = k·cg + b</code>，容差 ±tol，
+命中下限则把形式改成 <code>formula_gte</code> 并把下界抬到 floor：</p>
+<table>
+  <thead><tr><th>指标</th><th>k</th><th>b（运动 / 舒适）</th><th>±tol</th><th>floor</th></tr></thead>
+  <tbody>
+    <tr><td>线性区转向灵敏度</td><td>−0.0017</td><td>2.25 / 2.15</td><td>0.1</td><td>—</td></tr>
+    <tr><td>0.3g 不足转向</td><td>0.0063</td><td>−1.51</td><td>0.3</td><td>1.6</td></tr>
+    <tr><td>0.5g 不足转向</td><td>0.0158</td><td>−5.7181</td><td>0.6</td><td>1.92</td></tr>
+    <tr><td>0.7g 不足转向</td><td>0.0313</td><td>−12.454</td><td>1.0</td><td>2.4</td></tr>
+  </tbody>
+</table>
+<p>质心高缺失 ⇒ 全部返回空；驾驶风格缺失 ⇒ 只跳过线性区灵敏度（另外三条不需要风格）。</p>
+
+<div class="note">
+<strong>口径唯一性：</strong>展示时按需实时算（<code>GET page</code> 里算 <code>verdict</code>），
+需要固化时走 <code>POST /bds-fill</code> 写回 <code>dim_key='bds'</code>。两条路径调用的是同一个 <code>bds_metrics()</code>，
+所以不存在「页面显示的 BDS 和落库的 BDS 不一致」这种旧系统经典事故。
+</div>
+
+<h2 id="tables"><span class="num">10</span>表清单（32 张，分 6 组）</h2>
+
+<table>
+  <thead><tr><th style="width:14%">组</th><th style="width:30%">表</th><th>要点</th></tr></thead>
+  <tbody>
+    <tr><td rowspan="3">结构层</td><td><code>structure_snapshot</code></td><td>接口原样 JSON + schemaVersion，只追加</td></tr>
+    <tr><td><code>structure_row</code></td><td>行实例，<code>owner_key</code> 兜住 NULL 去重问题</td></tr>
+    <tr><td><code>structure_field</code></td><td>字段元数据，auto_* 与本地覆盖双轨</td></tr>
+
+    <tr><td rowspan="3">值层</td><td><code>metric_value</code></td><td>全系统唯一值表，四元唯一</td></tr>
+    <tr><td><code>vehicle_source</code></td><td>目标定义选的车型 + 角色 + 序号（业务数据）</td></tr>
+    <tr><td><code>page_note</code></td><td>备注/偏差原因/来源说明，按页面+面板+行挂</td></tr>
+
+    <tr><td rowspan="2">版本层</td><td><code>revision</code></td><td>两条轨（project / sub_target），草稿唯一部分索引</td></tr>
+    <tr><td><code>revision_ref_pin</code></td><td>引用钉在版本上，发布即冻结</td></tr>
+
+    <tr><td rowspan="8">项目层</td><td><code>project</code> / <code>project_member</code></td><td>身份 + 成员角色（owner/editor/viewer）</td></tr>
+    <tr><td><code>sub_project</code></td><td>一等实体，所有表「项目列」指向它</td></tr>
+    <tr><td><code>project_profile</code></td><td>开发策划项目级内容（品牌、系列、总监、驾驶风格定位…）</td></tr>
+    <tr><td><code>perf_improvement</code></td><td>性能提升方向多选 → 一行一个方向</td></tr>
+    <tr><td><code>sub_project_profile</code></td><td>前/后悬架方案（关联 <code>platform_scheme</code>）</td></tr>
+    <tr><td><code>vehicle_param</code></td><td>整车参数 30 列，<code>NUMERIC(18,6)</code>；轮距用文本存「1670±10mm」</td></tr>
+    <tr><td><code>attachment</code> / <code>project_file</code></td><td>附件只存对象存储 key；支撑文件挂项目/子项目</td></tr>
+    <tr><td><code>brand</code> / <code>platform</code> / <code>platform_scheme</code> / <code>platform_damper_type</code> / <code>vehicle_ref</code> / <code>user_account</code></td><td>主数据，跨项目共享，不带版本</td></tr>
+
+    <tr><td rowspan="4">策划层</td><td><code>tuning_plan</code> + 4 张 1:1 子表</td><td>共享列 + 领域列，避免 30 列稀疏宽表</td></tr>
+    <tr><td><code>checklist</code> / <code>checklist_item</code></td><td>工作阶段策划 + 6 张进程管控表 → 统一矩阵</td></tr>
+    <tr><td><code>milestone_plan</code> / <code>milestone_item</code></td><td>10 个节点，三态日期</td></tr>
+    <tr><td>—</td><td>（本轮不做：平台目标、目标分解、虚拟调校、实车验证）</td></tr>
+  </tbody>
+</table>
+
+<h2 id="api"><span class="num">11</span>API 清单</h2>
+
+<table>
+  <thead><tr><th style="width:44%">接口</th><th>说明</th></tr></thead>
+  <tbody>
+    <tr><td><code>GET /health</code></td><td>存活检查</td></tr>
+    <tr><td><code>GET /api/v1/brands</code> · <code>/platforms</code> · <code>/platforms/{id}/schemes</code> · <code>/platforms/{id}/damper-types</code> · <code>/vehicles</code></td><td>主数据与下拉选项</td></tr>
+    <tr><td><code>GET/POST /api/v1/projects</code></td><td>项目列表、新建（自动建开发策划 V1 草稿 + 主/子项目骨架）</td></tr>
+    <tr><td><code>GET/PATCH /api/v1/projects/{id}/planning</code></td><td>整页读、部分改（项目级字段、子项目、调校策划、阶段矩阵、节点一次拿全）</td></tr>
+    <tr><td><code>POST .../planning/sub-projects</code></td><td>加子项目（同时初始化阶段矩阵与节点）</td></tr>
+    <tr><td><code>PUT .../sub-projects/{sid}/vehicle-param</code></td><td>整车参数（30 字段，全部可选）</td></tr>
+    <tr><td><code>POST .../sub-projects/{sid}/tuning-plans</code> · <code>PATCH/DELETE .../tuning-plans/{pid}</code></td><td>调校策划行 + 领域子表一起 upsert</td></tr>
+    <tr><td><code>PUT /planning/checklists/{id}/items/{code}</code></td><td>单个事项三态</td></tr>
+    <tr><td><code>POST /planning/checklists/{id}/assume-same</code></td><td>一键视同（批量置 same + 指向来源）</td></tr>
+    <tr><td><code>PUT .../sub-projects/{sid}/milestones/{node}</code></td><td>节点三态（日期 / 视同 / 不涉及）</td></tr>
+    <tr><td><code>GET /api/v1/sub-projects/{sid}/pages/{page_key}</code></td><td><strong>页面装配</strong>：<code>?revision=current|latest|draft|&lt;id&gt;&amp;ref_revision=&lt;id&gt;</code></td></tr>
+    <tr><td><code>PUT .../pages/{page_key}/cells</code></td><td>批量 upsert 格值（天然幂等）</td></tr>
+    <tr><td><code>PUT .../pages/{page_key}/sources</code></td><td>整组替换车型来源（列随之重建）</td></tr>
+    <tr><td><code>POST .../pages/{page_key}/bds-fill</code></td><td>按质心高 + 风格重算并写回 BDS 列</td></tr>
+    <tr><td><code>PUT .../pages/{page_key}/pin</code></td><td>钉住引用的上游版本</td></tr>
+    <tr><td><code>POST .../pages/{page_key}/notes</code></td><td>备注 / 偏差原因 / 来源说明</td></tr>
+    <tr><td><code>POST /api/v1/platforms/{pid}/structure/sync</code></td><td>同步平台结构接口（幂等）</td></tr>
+    <tr><td><code>GET /api/v1/platforms/{pid}/structure</code> · <code>/structure/row</code></td><td>查看已同步的行与字段</td></tr>
+    <tr><td><code>GET /api/v1/structures/{module}/fields</code> · <code>PATCH .../{field}</code> · <code>POST /structures/fields</code></td><td>字段列表 / 覆盖中文名单位 / 本地补录</td></tr>
+    <tr><td><code>GET /api/v1/projects/{id}/revisions</code> · <code>/sub-projects/{sid}/revisions</code></td><td>版本列表</td></tr>
+    <tr><td><code>POST /api/v1/revisions/{id}/publish</code> · <code>/draft</code></td><td>发布（第 2 版起要 reason）/ 手动开草稿</td></tr>
+  </tbody>
+</table>
+<p>鉴权先做成请求头 <code>X-User-Id</code>（默认工号 10000），后续换成 OIDC 时只动 <code>api/deps.py</code>。</p>
+
+<h2 id="extend"><span class="num">12</span>扩展演练：五个真实需求，分别改哪里</h2>
+
+<p>这是检验模型是否合格的地方。<strong>看有没有哪一行写着「改表」。</strong></p>
+
+<table>
+  <thead><tr><th style="width:26%">需求</th><th style="width:22%">改哪</th><th>动作</th></tr></thead>
+  <tbody>
+    <tr><td>新平台接口多了一种「稳定杆衬套」，带 6 个刚度方向</td><td>调同步接口</td><td><code>POST /platforms/{id}/structure/sync</code>，行和字段自动落库，页面自动多几行。零代码、零迁移。</td></tr>
+    <tr><td>某个衬套要加「径向刚度」这个接口没有的字段</td><td><code>POST /structures/fields</code></td><td><code>source='local'</code>；之后接口怎么同步都不会删它。</td></tr>
+    <tr><td>接口把「X 向」改叫「纵向」，但业务习惯不变</td><td><code>PATCH /structures/{m}/fields/{f}</code></td><td>写 <code>label_zh</code> 覆盖，<code>auto_label</code> 继续跟接口走。</td></tr>
+    <tr><td>目标定义要加一块「转向手感主观目标」</td><td><code>views.py</code> + 指标数据</td><td>加一个 panel 常量（module + roles + judge），插 16 条指标行。库结构不变。</td></tr>
+    <tr><td>页面从表格改成卡片墙，或者主客观拆成两个 tab</td><td>前端 + <code>views.py</code></td><td>payload 不变（行/列/值一样），只改 <code>layout</code> 和 Vue 组件。后端一行不动。</td></tr>
+  </tbody>
+</table>
+
+<div class="warnbox">
+<strong>唯一需要谨慎的地方：</strong>如果某个需求要求「同一格子存多个值」（比如一个刚度同时有仿真值和实测值），
+不要加列，也不要建新表——那是 <code>dim_key</code> 的新维度（<code>stage:s0</code> / <code>stage:n_sim</code>）。
+判断标准：维度是「看谁的」，字段是「看什么」，值是「多少」。三者混在一起就说明模型用错了。
+</div>
+
+<h2 id="pg"><span class="num">13</span>SQLite 测试 → PostgreSQL 上线</h2>
+
+<p>切换只改环境变量：<code>VD_DB_URL=postgresql+psycopg://user:pwd@host:5432/vd</code>。
+代码里已经处理好的点，以及上线前要复查的点：</p>
+
+<table>
+  <thead><tr><th style="width:26%">事项</th><th>状态</th></tr></thead>
+  <tbody>
+    <tr><td>部分唯一索引 <code>WHERE status='draft'</code></td><td>已同时声明 <code>sqlite_where</code> 与 <code>postgresql_where</code>，两边都生效</td></tr>
+    <tr><td>金额/工程量精度</td><td>全部 <code>Numeric(18,6)</code>，Python 侧 <code>Decimal</code>，不经 float 中转</td></tr>
+    <tr><td>JSON 列</td><td>SQLAlchemy <code>JSON</code> → PG 上是 <code>json</code>（非 <code>jsonb</code>）；如需按字段查询再迁 <code>JSONB</code></td></tr>
+    <tr><td>大小写与排序</td><td>SQLite <code>LIKE</code> 默认不区分大小写，PG 区分。项目代号/车名检索请统一走 <code>ilike</code></td></tr>
+    <tr><td>批量 ALTER</td><td><code>env.py</code> 已开 <code>render_as_batch=True</code>，SQLite 改列不用重建库；PG 上该参数无副作用</td></tr>
+    <tr><td>时间列</td><td>统一 <code>DateTime(timezone=True)</code> + UTC 存储，展示层按项目时区转</td></tr>
+    <tr><td>数据搬迁</td><td>建议 <code>alembic upgrade head</code> 建 PG 空库 → 写一次性脚本按表顺序 <code>INSERT</code>（先主数据、再项目、再 revision、最后 metric_value）→ 校验行数</td></tr>
+  </tbody>
+</table>
+
+<h2 id="fe"><span class="num">14</span>Vue3 + TS 对接：页面只认 payload</h2>
+
+<p>前端不需要知道任何表结构，只需要一个泛型表格组件吃 payload。核心是一个组合式函数：</p>
+
+<pre><span class="k">export function</span> usePageView(subProjectId: Ref&lt;string&gt;, pageKey: string) {
+  <span class="k">const</span> data = ref&lt;PageView | <span class="k">null</span>&gt;(<span class="k">null</span>)
+  <span class="k">const</span> loading = ref(<span class="k">false</span>)
+
+  <span class="k">async function</span> load(revision = <span class="s">'current'</span>, refRevision?: string) {
+    loading.value = <span class="k">true</span>
+    <span class="k">try</span> {
+      data.value = <span class="k">await</span> api.get(
+        <span class="s">`/sub-projects/${subProjectId.value}/pages/${pageKey}`</span>,
+        { params: { revision, ref_revision: refRevision } },
+      )
+    } <span class="k">finally</span> { loading.value = <span class="k">false</span> }
+  }
+
+  <span class="c">// 一次提交整片改动，天然幂等；返回新 payload 直接替换，不用自己算</span>
+  <span class="k">async function</span> saveCells(items: CellIn[]) {
+    data.value = <span class="k">await</span> api.put(
+      <span class="s">`/sub-projects/${subProjectId.value}/pages/${pageKey}/cells`</span>,
+      { items },
+    )
+  }
+
+  <span class="k">return</span> { data, loading, load, saveCells }
+}</pre>
+
+<p>几个配套建议：</p>
+<ul>
+  <li><strong>用后端回传的 payload 替换本地状态</strong>，不要在前端本地重算判定。判定口径只有一份（后端），
+    前端重算迟早和导出/报表对不上。</li>
+  <li><strong>类型从 OpenAPI 生成</strong>（<code>openapi-typescript</code> → <code>types/api.d.ts</code>），
+    <code>PageView</code> 里的 <code>dim_key</code> 是字符串，改动时类型会立刻报错。</li>
+  <li><strong>格值编辑器按 <code>value_form</code> 分支</strong>：<code>plain/lte/gte/pm</code> 用同一个数字框 + 前后缀，
+    <code>range_*</code> 用双输入，<code>formula_gte</code> 只读展示公式文本。千万别按「哪一列」分支。</li>
+  <li><strong>保存走防抖批量</strong>：编辑中的格子进 pending 队列，500ms 或失焦时一次 PUT，避免逐格请求。</li>
+  <li><strong>只读判定看 <code>column.readonly</code> 和 <code>revision.is_editable</code></strong>，不要前端判断 user 角色。</li>
+</ul>
+
+<h2 id="run"><span class="num">15</span>目录、运行、测试</h2>
+
+<pre>vd-server/
+├─ app/
+│  ├─ constants.py        体系常量（阶段 16 / 事项 20 / 节点 10 / 角色 / 值形式）
+│  ├─ views.py            页面配方：panel → module + roles + judge + layout
+│  ├─ module_catalog.py   平台结构接口 35 个模块的行/字段字典
+│  ├─ models/             base · structure · value · versioning · project · planning · refdata
+│  ├─ services/           structure(同步) · pageview(装配) · versioning · planning · verdict(纯函数)
+│  ├─ api/                meta · structure · projects · pages · revisions · deps
+│  └─ seed*.py            演示数据：3 平台 / 5 车 / 1 项目 2 子项目 / 81 条指标
+├─ migrations/            alembic（render_as_batch + compare_type）
+├─ tests/                 31 个用例：判定 / 版本 / 策划 / 页面 / 结构驱动
+└─ requirements.txt</pre>
+
+<pre><span class="c"># 启动</span>
+Set-Location <span class="s">"C:\Users\LAPTOP\Desktop\chc\vd-server"</span>
+&amp; <span class="s">".\.venv\Scripts\python.exe"</span> -m uvicorn app.main:app --reload --port 8000
+
+<span class="c"># 测试</span>
+&amp; <span class="s">".\.venv\Scripts\python.exe"</span> -m pytest -q
+
+<span class="c"># 迁移</span>
+&amp; <span class="s">".\.venv\Scripts\alembic.exe"</span> revision --autogenerate -m <span class="s">"xxx"</span>
+&amp; <span class="s">".\.venv\Scripts\alembic.exe"</span> upgrade head</pre>
+
+<h3>15.1 测试覆盖了什么</h3>
+<table>
+  <thead><tr><th>文件</th><th>覆盖点</th></tr></thead>
+  <tbody>
+    <tr><td><code>test_verdict.py</code></td><td>代表值取向、竞争力持平、LACU 四档边界、BDS 四条公式与 floor 触发</td></tr>
+    <tr><td><code>test_versioning_api.py</code></td><td>草稿唯一、发布冻结、第 2 版要 reason、写已发布返 409、克隆带值、引用钉</td></tr>
+    <tr><td><code>test_planning_api.py</code></td><td>整页读写、加子项目、整车参数 upsert、调校策划子表、一键视同、节点三态</td></tr>
+    <tr><td><code>test_pages_api.py</code></td><td>格值幂等 upsert、来源整组替换（按 role 断言）、BDS 写回、备注、<strong>结构驱动页面（字段全部来自接口 JSON）</strong></td></tr>
+  </tbody>
+</table>
+
+<h2 id="next"><span class="num">16</span>边界与下一步</h2>
+
+<h3>16.1 本轮明确不做</h3>
+<ul>
+  <li>平台目标 / 目标分解 / 虚拟调校 / 实车验证四页——表结构已留位（<code>stage:*</code> 维度、<code>checklist</code> 矩阵可直接复用）。</li>
+  <li>数据对比页、保存与导出文档。</li>
+  <li>平台设置整包替换、旧版「版本升级」弹窗。</li>
+</ul>
+
+<h3>16.2 已知的、需要你拍板的两件事</h3>
+<ol>
+  <li><strong>平台驱动模块要不要进目标定义页？</strong>现在用独立 <code>platform-modules</code> 页演示（衬套本体、衬套刚度、硬点、副车架安装点刚度），
+    目标定义页只含主观/客观。若最终要合并，只改 <code>views.py</code> 里 <code>TARGET_DEFINITION.panels</code> 加几项，库和接口不动。</li>
+  <li><strong>阶段列的可见性</strong>。常量里 16 个阶段全在，但目标定义页只该显示目标相关的那几个；
+    建议在 panel 上显式给 <code>stages</code> 白名单，避免以后目标页莫名多出 SOP 调校后的空列。</li>
+</ol>
+
+<h3>16.3 建议的推进顺序</h3>
+<ol>
+  <li><strong>先接前端</strong>：把 <code>target-definition</code> 的 payload 直接渲染出来（表格 + 数值编辑器），跑通一条「改一格 → PUT → 回显」的链路。
+    这一步能立刻暴露 payload 字段是否够用。</li>
+  <li><strong>再补结构同步的真实接口</strong>：拿平台结构接口的真实 JSON 跑一遍 <code>sync</code>，确认 35 个模块的 row_key 规则成立。</li>
+  <li><strong>然后加权限</strong>：<code>project_member</code> 已有表，把 <code>deps.get_actor</code> 扩成「人 + 项目 + 角色」三元组，写接口统一走 <code>require_editor</code>。</li>
+  <li><strong>最后切 PG</strong>：等数据模型稳定、有真实数据量了再迁，避免现在就在 PG 上做无意义的调优。</li>
+</ol>
+
+<div class="foot">
+VD 项目管理系统 · 后端与数据库重构设计 · 2026-12 · 配套代码 <code>vd-server/</code>
+</div>
+
+</main>
+</div>
+</body>
+</html>
