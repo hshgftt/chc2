@@ -17,8 +17,8 @@ const page = computed(() => ctx.data.value)
 const vehicles = ref<Vehicle[]>([])
 
 async function boot() {
-  await ctx.load()
-  await ctx.loadRevisions()
+  // boot 会恢复本页上次停靠的版本（历史版只读），失效自动回退当前版
+  await ctx.boot()
   if (!vehicles.value.length) vehicles.value = await api.get<Vehicle[]>('/vehicles')
 }
 

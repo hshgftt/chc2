@@ -111,7 +111,8 @@ class PublishIn(BaseModel):
 
 
 class RefPinIn(BaseModel):
-    ref_revision_id: str
+    # None = 取消钉住，回到「跟随最新已发布（活表）」
+    ref_revision_id: str | None = None
 
 
 # ------------------------------------------------------------------ 开发策划

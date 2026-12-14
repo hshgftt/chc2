@@ -416,6 +416,18 @@ thead .sticky-col { background: #f4f6fa; z-index: 3; }
 
 .row-warn td { background: #fff7f7; }
 .grid th, .grid td { vertical-align: top; }
+
+/* 历史版只读提示：内容能看，保存与升版在入口就被拦住 */
+.history-note {
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: #f6f8fb;
+  border: 1px solid #e3e8f0;
+  font-size: 12px;
+  line-height: 1.7;
+  color: #4b5563;
+  margin-bottom: 12px;
+}
 .grid th { white-space: nowrap; }
 .grid td { white-space: nowrap; }
 .grid td.wrap { white-space: normal; }
@@ -425,3 +437,6 @@ details.card > summary { list-style: none; }
 details.card > summary::-webkit-details-marker { display: none; }
 details.card > summary h3 { margin: 0; }
 .badge-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 14px 12px; }
+
+/* 历史版只读：用 fieldset 一次性禁用整页控件，比逐个写 :disabled 可靠 */
+.plain-fieldset { border: 0; padding: 0; margin: 0; min-width: 0; display: block; }

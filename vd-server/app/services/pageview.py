@@ -524,11 +524,27 @@ def apply_bds(
     return {"updated": updated, "preview": computed}
 
 
-def pin_reference(session: Session, revision_id: str, ref_revision_id: str) -> RevisionRefPin:
+def pin_reference(session: Session, revision_id: str, ref_revision_id: str | None) -> RevisionRefPin | None:
+    """钉住上游开发策划的某一版；传 None 表示取消钉住，回到「跟随最新已发布」。
+
+    只允许钉开发策划（scope=project）的已发布版本：草稿还在变，钉它等于钉了个
+    随时会被改写的快照，需求里"引用"指的就是归档版。
+    """
+    pin = session.get(RevisionRefPin, revision_id)
+    if ref_revision_id is None:
+        if pin is not None:
+            session.delete(pin)
+            session.flush()
+        return None
+
     ref = session.get(Revision, ref_revision_id)
     if ref is None:
         raise LookupError("引用版本不存在")
-    pin = session.get(RevisionRefPin, revision_id)
+    if ref.scope_type != C.SCOPE_PROJECT:
+        raise ValueError("只能引用开发策划（项目级）版本")
+    if ref.status == C.REV_DRAFT:
+        raise ValueError("不能引用未发布的草稿版本")
+
     if pin is None:
         pin = RevisionRefPin(
             revision_id=revision_id,
@@ -538,6 +554,8 @@ def pin_reference(session: Session, revision_id: str, ref_revision_id: str) -> R
         )
         session.add(pin)
     else:
+        pin.ref_scope_type = ref.scope_type
+        pin.ref_scope_id = ref.scope_id
         pin.ref_revision_id = ref.id
     session.flush()
     return pin

@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { api, ApiError } from '@/api/client'
 import type {
-  Brand, Catalog, Checklist, PlanningView, Platform, ProjectProfile, Scheme, SubProject, TuningPlan, VehicleParam,
+  Brand, Catalog, Checklist, PlanningView, Platform, ProjectProfile, Revision, Scheme, SubProject, TuningPlan, VehicleParam,
 } from '@/api/types'
 import { useToast } from '@/composables/useToast'
 
@@ -103,11 +103,12 @@ function loadSubDraft() {
   sameSource.value = view.value?.sub_projects.find((s) => s.id !== sub.id)?.id ?? ''
 }
 
-async function load() {
+async function load(revision?: string | null) {
   loading.value = true
   try {
+    const qs = revision && revision !== 'current' ? `?revision=${encodeURIComponent(revision)}` : ''
     const [planning, cat, brandList, platformList] = await Promise.all([
-      api.get<PlanningView>(`/projects/${props.projectId}/planning`),
+      api.get<PlanningView>(`/projects/${props.projectId}/planning${qs}`),
       api.get<Catalog>('/meta/catalog'),
       api.get<Brand[]>('/brands'),
       api.get<Platform[]>('/platforms'),
@@ -115,10 +116,18 @@ async function load() {
     catalog.value = cat
     brands.value = brandList
     platforms.value = platformList
+    // 方案列表属于主数据，平台确定后拉一次就够，切历史版不用重复拉
     const platformId = planning.project.platform_id
-    schemes.value = platformId ? await api.get<Scheme[]>(`/platforms/${platformId}/schemes`) : []
+    if (platformId && schemes.value.length === 0) {
+      schemes.value = await api.get<Scheme[]>(`/platforms/${platformId}/schemes`)
+    }
     apply(planning)
   } catch (e) {
+    // 停靠的历史版不存在（比如库重建），回退当前版而不是停在错误页
+    if (revision && revision !== 'current') {
+      writeStop(null)
+      return load()
+    }
     toast.push(e instanceof ApiError ? e.message : '加载失败', 'err')
   } finally {
     loading.value = false
@@ -360,6 +369,46 @@ async function reload() {
 }
 
 /* ---------------------------------------------------------------- 版本 */
+const revisions = ref<Revision[]>([])
+
+/** 本页停靠版本：刷新后仍停在看过的那一版 */
+const stopKey = () => `vd.stopRev:${window.location.pathname}`
+const readStop = (): string | null => {
+  try {
+    return window.localStorage.getItem(stopKey())
+  } catch {
+    return null
+  }
+}
+const writeStop = (id: string | null) => {
+  try {
+    if (id) window.localStorage.setItem(stopKey(), id)
+    else window.localStorage.removeItem(stopKey())
+  } catch {
+    /* 隐私模式忽略 */
+  }
+}
+
+async function loadRevisions() {
+  try {
+    revisions.value = await api.get<Revision[]>(`/projects/${props.projectId}/revisions`)
+  } catch {
+    revisions.value = []
+  }
+}
+
+async function onPickVersion(event: Event) {
+  const value = (event.target as HTMLSelectElement).value
+  const target = value === 'current' ? null : value
+  writeStop(target)
+  await load(target ?? 'current')
+}
+
+async function backToCurrent() {
+  writeStop(null)
+  await load('current')
+}
+
 async function publish() {
   const rev = view.value?.revision
   if (!rev) return
@@ -367,8 +416,12 @@ async function publish() {
   if (rev.rev_no > 1 && !reason.trim()) return
   try {
     await api.post(`/revisions/${rev.id}/publish`, { reason: reason.trim() || null })
+    // 升版即归档 + 克隆出下一版草稿，跟"信息变更只能升版"的习惯一致
+    await api.post(`/revisions/${rev.id}/draft`)
+    writeStop(null)
     await load()
-    toast.push('开发策划已发布')
+    await loadRevisions()
+    toast.push('已升版：上一版归档，新草稿已就绪')
   } catch (e) {
     toast.push(e instanceof ApiError ? e.message : '发布失败', 'err')
   }
@@ -379,7 +432,9 @@ async function openDraft() {
   if (!rev) return
   try {
     await api.post(`/revisions/${rev.id}/draft`)
+    writeStop(null)
     await load()
+    await loadRevisions()
     toast.push('已开新草稿')
   } catch (e) {
     toast.push(e instanceof ApiError ? e.message : '操作失败', 'err')
@@ -391,7 +446,11 @@ function switchSub(id: string) {
   loadSubDraft()
 }
 
-onMounted(load)
+onMounted(async () => {
+  await loadRevisions()
+  const stop = readStop()
+  await load(stop ?? 'current')
+})
 </script>
 
 <template>
@@ -399,17 +458,40 @@ onMounted(load)
     <div class="page-head">
       <h1>{{ view?.project.name ?? '开发策划' }}</h1>
       <span v-if="view" class="tag mono">{{ view.project.code }}</span>
+      <select
+        v-if="view"
+        class="select"
+        style="width: 190px; height: 28px"
+        :value="editable ? 'current' : view.revision.id"
+        @change="onPickVersion"
+      >
+        <option value="current">最新（草稿）</option>
+        <option v-for="v in revisions" :key="v.id" :value="v.id">
+          V{{ v.rev_no }} · {{ v.status === 'draft' ? '草稿' : '已发布' }}{{ v.published_at ? ' · ' + v.published_at.slice(5, 10) : '' }}
+        </option>
+      </select>
       <span v-if="view" class="badge" :class="editable ? 'warn' : 'ok'">
-        V{{ view.revision.rev_no }} · {{ editable ? '草稿' : '已发布' }}
+        V{{ view.revision.rev_no }} · {{ editable ? '草稿' : '历史版 · 只读' }}
       </span>
       <div class="spacer" style="flex: 1" />
-      <button v-if="editable" class="btn primary" @click="publish">发布版本</button>
+      <button v-if="!editable" class="btn sm" @click="backToCurrent">回到当前版</button>
+      <button v-if="editable" class="btn primary" @click="publish">升版</button>
       <button v-else class="btn" @click="openDraft">开新草稿</button>
+    </div>
+
+    <div v-if="view && !editable" class="card history-note">
+      <strong>V{{ view.revision.rev_no }} 已归档，只读。</strong>
+      历史版是发布时的快照，不支持保存；要改请回到当前版编辑后再升版。
+      <div v-if="view.revision.reason" class="small muted" style="margin-top: 4px">
+        本版升版原因：{{ view.revision.reason }}
+      </div>
     </div>
 
     <div v-if="loading" class="card empty-state">加载中…</div>
 
     <template v-else-if="view && catalog">
+      <!-- 历史版：整块 fieldset 一次性禁用全部控件，改动只留在内存视图，保存/升版在页头就被拦住 -->
+      <fieldset class="plain-fieldset" :disabled="!editable">
       <!-- 项目信息 -->
       <div class="card">
         <div class="hstack" style="margin-bottom: 12px">
@@ -797,6 +879,7 @@ onMounted(load)
           <span class="small muted">会自动铺 20 项阶段矩阵 + 6 张进程管控 + 10 个节点</span>
         </div>
       </div>
+      </fieldset>
     </template>
 
     <div v-else class="card empty-state">项目还没有版本数据。</div>

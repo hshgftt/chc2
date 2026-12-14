@@ -95,11 +95,22 @@ def pin_reference(
     session: Session = Depends(session_dep),
     actor: UserAccount = Depends(get_actor),
 ):
-    """引用钉在版本上：发布后随之冻结，读历史版天然拿到当时的引用版。"""
+    """引用钉在版本上：发布后随之冻结，读历史版天然拿到当时的引用版。
+
+    传 `ref_revision_id=null` 表示取消钉住，回到「跟随最新已发布」。
+    """
     rev = _require_draft(session, sub_project_id)
-    pin = pv.pin_reference(session, rev.id, payload.ref_revision_id)
+    try:
+        pin = pv.pin_reference(session, rev.id, payload.ref_revision_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     session.commit()
-    return {"revision_id": rev.id, "ref_revision_id": pin.ref_revision_id}
+    return {
+        "revision_id": rev.id,
+        "ref_revision_id": pin.ref_revision_id if pin else None,
+    }
 
 
 @router.post("/sub-projects/{sub_project_id}/pages/{page_key}/notes", status_code=201)

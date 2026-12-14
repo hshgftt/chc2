@@ -63,8 +63,13 @@ async function saveNote() {
 }
 
 onMounted(async () => {
-  await Promise.all([ctx.load(), ctx.loadRevisions(), api.get<Vehicle[]>('/vehicles').then((v) => (vehicles.value = v))])
+  await Promise.all([
+    ctx.boot(),
+    api.get<Vehicle[]>('/vehicles').then((v) => (vehicles.value = v)),
+  ])
 })
+
+const projectId = computed(() => page.value?.sub_project?.project_id ?? null)
 </script>
 
 <template>
@@ -77,7 +82,7 @@ onMounted(async () => {
     <div v-if="ctx.loading.value" class="card empty-state">加载中…</div>
 
     <template v-else-if="page">
-      <RevisionBar :ctx="ctx" scope-label="目标定义" />
+      <RevisionBar :ctx="ctx" scope-label="目标定义" :project-id="projectId" />
 
       <!-- 本项目派生值：来自开发策划，只读 -->
       <div class="card">

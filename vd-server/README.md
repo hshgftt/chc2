@@ -41,6 +41,21 @@ Set-Location "C:\Users\LAPTOP\Desktop\chc\vd-server"
 - 车型"选了哪个减振器/弹簧/轮胎" → `vehicle_part_choice(module_key, row_id)`，
   看板直接按 module 归并成一句人话，不加列。
 
+## 版本语义：历史版只读可看，升版即归档 + 克隆
+
+- 每个作用域（平台 / 项目 / 子项目目标）任何时刻最多一条 `draft`，写接口只认草稿：
+  对 `published`/`superseded` 调 PUT/POST 一律 409。
+- **历史版能看不能改**：`GET ...?revision=<id>` 对已发布版照常返回 payload，
+  `is_editable=false`；保存入口在服务层被判 409 拦下，不需要在库里做"另一套只读表"。
+- **升版 = 归档 + 克隆**：`POST /revisions/{id}/publish` 把当前草稿冻结为 `published`
+  （旧 `published` 变 `superseded`），随后 `POST /revisions/{id}/draft` 以它为基线克隆出
+  `rev_no+1` 的新草稿（内容、引用钉一起复制），用户升完版可以直接接着改。
+- **升版原因**：写进 `revision.reason`；第 2 版起必填（缺了返回 400），首发可空。
+  历史版页面显示该版原因，等于给这条快照留了"为什么改"。
+- **引用开发策划可钉可解**：`PUT .../pages/{page_key}/pin` body `{ref_revision_id}`；
+  传版本 id 钉住某个**已发布**项目版（钉草稿 400），传 `null` 回到"跟随最新已发布"。
+  钉的是当前草稿，所以升版时随克隆带过去；找不到钉行就自动跟随最新。
+
 ## 目录
 
 ```
@@ -69,7 +84,10 @@ app/
 | PUT | `.../pages/{page_key}/form` | 表单值（节点 / 团队 / 输入 / 方案 / 原则） |
 | POST | `.../compose-scheme` | 悬架方案 + 动力总成 → 平台方案文本 |
 | POST | `.../notes` | 页面备注 |
-| GET | `.../revisions` | 平台版本列表 |
+| GET | `.../revisions` | 版本列表（`rev_no` / `status` / `reason` / `is_editable`） |
+| POST | `/api/v1/revisions/{id}/publish` | 升版：草稿 → 已发布，第 2 版起 `reason` 必填 |
+| POST | `/api/v1/revisions/{id}/draft` | 开下一版草稿（升版后自动调用），从上一版克隆 |
+| PUT | `.../pages/{page_key}/pin` | 引用开发策划：钉某个已发布项目版，`null` 取消钉住 |
 | GET | `/api/v1/dashboard` | 车型看板（派生：悬架方案、部件配置、品牌名、节点、体系文件状态） |
 
 设计说明见 `../VD系统重构设计与数据库方案.html`（平台开发章节尚未补进那篇 HTML）。

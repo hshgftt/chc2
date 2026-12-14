@@ -16,16 +16,21 @@ export interface PageContext {
   error: Ref<string | null>
   pendingCount: ComputedRef<number>
   editable: ComputedRef<boolean>
+  /** 当前正在看的是不是历史版（只读视图） */
+  isHistory: ComputedRef<boolean>
   cellOf: (rowId: string, fieldKey: string, dimKey: string) => Cell | null
   isPending: (rowId: string, fieldKey: string, dimKey: string) => boolean
   setCell: (rowId: string, fieldKey: string, dimKey: string, cell: Cell | null) => void
   flush: () => Promise<void>
   load: (opts?: { revision?: string; refRevision?: string }) => Promise<void>
+  /** 切到某一版查看；传 null 回到当前草稿 */
+  switchRevision: (revisionId: string | null) => Promise<void>
+  boot: () => Promise<void>
   revisions: Ref<Revision[]>
   loadRevisions: () => Promise<void>
   publish: (reason?: string) => Promise<void>
   openDraft: () => Promise<void>
-  pin: (refRevisionId: string) => Promise<void>
+  pin: (refRevisionId: string | null) => Promise<void>
   saveSources: (sources: SourceIn[]) => Promise<void>
   saveForm: (items: FormValueIn[]) => Promise<void>
   bdsFill: () => Promise<{ updated: number } | void>
@@ -55,6 +60,24 @@ export function usePageView(scope: PageScope, pageKey: string): PageContext {
   const base = () => (scope.kind === 'platform' ? `/platforms/${scope.id()}` : `/sub-projects/${scope.id()}`)
   const revisionsPath = () => `${base()}/revisions`
 
+  /** 本页停靠版本：只看不存，刷新后还停在那一版，按路径记忆 */
+  const stopKey = () => `vd.stopRev:${window.location.pathname}`
+  const readStop = (): string | null => {
+    try {
+      return window.localStorage.getItem(stopKey())
+    } catch {
+      return null
+    }
+  }
+  const writeStop = (id: string | null) => {
+    try {
+      if (id) window.localStorage.setItem(stopKey(), id)
+      else window.localStorage.removeItem(stopKey())
+    } catch {
+      /* 隐私模式忽略 */
+    }
+  }
+
   const rowIndex = computed(() => {
     const map = new Map<string, PageRow>()
     for (const panel of data.value?.panels ?? []) {
@@ -65,6 +88,7 @@ export function usePageView(scope: PageScope, pageKey: string): PageContext {
 
   const pendingCount = computed(() => Object.keys(pending.value).length)
   const editable = computed(() => Boolean(data.value?.revision.is_editable))
+  const isHistory = computed(() => Boolean(data.value && data.value.revision.status !== 'draft'))
 
   function cellOf(rowId: string, fieldKey: string, dimKey: string): Cell | null {
     const pendingCell = pending.value[cellKey(rowId, fieldKey, dimKey)]
@@ -142,10 +166,30 @@ export function usePageView(scope: PageScope, pageKey: string): PageContext {
       pending.value = {}
       error.value = null
     } catch (e) {
+      // 停靠的历史版失效（被回滚/删库）时回退到当前版，不留白屏
+      if (opts.revision && opts.revision !== 'current') {
+        writeStop(null)
+        return load()
+      }
       error.value = e instanceof ApiError ? e.message : '加载失败'
     } finally {
       loading.value = false
     }
+  }
+
+  /** 切版本查看：历史版只读，纯内存视图，不动活表 */
+  async function switchRevision(revisionId: string | null) {
+    if (pendingCount.value) await flush()
+    writeStop(revisionId)
+    await load({ revision: revisionId ?? 'current' })
+  }
+
+  /** 首次进入：恢复上次停靠的版本（失效自动回退） */
+  async function boot() {
+    await loadRevisions()
+    const stop = readStop()
+    if (stop) await load({ revision: stop })
+    else await load()
   }
 
   async function loadRevisions() {
@@ -156,11 +200,14 @@ export function usePageView(scope: PageScope, pageKey: string): PageContext {
     }
   }
 
+  /** 升版 = 归档当前草稿 + 立刻克隆出下一版草稿，用户升完就能接着改 */
   async function publish(reason?: string) {
     const rev = data.value?.revision
     if (!rev) return
     await flush()
     await api.post(`/revisions/${rev.id}/publish`, { reason: reason ?? null })
+    await api.post(`/revisions/${rev.id}/draft`)
+    writeStop(null)
     await load()
     await loadRevisions()
   }
@@ -169,13 +216,16 @@ export function usePageView(scope: PageScope, pageKey: string): PageContext {
     const rev = data.value?.revision
     if (!rev) return
     await api.post(`/revisions/${rev.id}/draft`)
+    writeStop(null)
     await load()
     await loadRevisions()
   }
 
-  async function pin(refRevisionId: string) {
+  /** 引用开发策划：传版本 id 钉住，传 null 跟随最新已发布 */
+  async function pin(refRevisionId: string | null) {
     await api.put(`${base()}/pages/${pageKey}/pin`, { ref_revision_id: refRevisionId })
-    await load()
+    const viewing = data.value?.revision.id
+    await load(viewing ? { revision: viewing } : {})
   }
 
   async function saveSources(sources: SourceIn[]) {
@@ -216,11 +266,14 @@ export function usePageView(scope: PageScope, pageKey: string): PageContext {
     error,
     pendingCount,
     editable,
+    isHistory,
     cellOf,
     isPending,
     setCell,
     flush,
     load,
+    switchRevision,
+    boot,
     revisions,
     loadRevisions,
     publish,
