@@ -1,18 +1,29 @@
 <script setup lang="ts">
-import { computed, onMounted } from 'vue'
+import { computed, onMounted, watch } from 'vue'
 import { storeToRefs } from 'pinia'
+import { ApiError } from '@/api/client'
 import type { Checklist, SubProject, TuningPlan, VehicleParam } from '@/api/types'
 import { usePlanningStore } from '@/stores/planning'
 import { useMetaStore } from '@/stores/meta'
+import { useAuthStore } from '@/stores/auth'
+import { useApprovalStore } from '@/stores/approval'
+import { useToast } from '@/composables/useToast'
+import ApprovalBar from '@/components/ApprovalBar.vue'
 
 const props = defineProps<{ projectId: string }>()
 const planning = usePlanningStore()
 const meta = useMetaStore()
+const auth = useAuthStore()
+const approvalStore = useApprovalStore()
+const toast = useToast()
 
 const {
   view, loading, activeSub, editable, canAssumeSame, revisions,
   profile, directions, params, subForm, sameSource, newSubName, schemes,
+  perm, canSubmit, canApprove, isAdmin, actorId,
 } = storeToRefs(planning)
+
+const pendingApproval = computed(() => approvalStore.pendingByScope[`project:${props.projectId}`] ?? null)
 
 const catalog = computed(() => meta.catalog)
 const brands = computed(() => meta.brands)
@@ -151,18 +162,68 @@ async function onMilestoneDate(sub: SubProject, node: string, e: Event) {
   await planning.onMilestoneDate(sub, node, (e.target as HTMLInputElement).value || null)
 }
 
-function onPickVersion(e: Event) {
-  void planning.onPickVersion((e.target as HTMLSelectElement).value)
+function onPickVersion(id: string | null) {
+  void planning.onPickVersion(id ?? 'current')
+}
+
+function fail(e: unknown, fallback: string) {
+  toast.push(e instanceof ApiError ? e.message : fallback, 'err')
+}
+
+async function onSubmit(payload: { reason: string | null; comment: string | null }) {
+  await planning.submit(payload)
+}
+
+async function onCancelSubmit() {
+  await planning.cancelSubmit()
+}
+
+async function onApprove(payload: { approvalId: string; comment: string | null }) {
+  try {
+    const res = await approvalStore.approve(payload.approvalId, payload.comment)
+    await planning.refreshAfterAction()
+    const next = res.next_draft ? `，已自动开 V${res.next_draft.rev_no} 草稿` : ''
+    toast.push(`已通过并发布 V${res.revision.rev_no}${next}`)
+  } catch (e) {
+    fail(e, '审批失败')
+  }
+}
+
+async function onReject(payload: { approvalId: string; comment: string }) {
+  try {
+    await approvalStore.reject(payload.approvalId, payload.comment)
+    await planning.refreshAfterAction()
+    toast.push('已驳回，版本退回草稿')
+  } catch (e) {
+    fail(e, '驳回失败')
+  }
+}
+
+async function onPublish(reason: string | null) {
+  await planning.publish(reason)
+}
+
+async function onRestore(fromRevisionId: string) {
+  await planning.restore(fromRevisionId)
 }
 
 const {
   saveProfile, toggleDirection, saveSub, addSub, ensurePlans, assumeSameAll,
-  backToCurrent, publish, openDraft, switchSub,
+  switchSub,
 } = planning
 
 onMounted(async () => {
   await planning.boot(props.projectId)
 })
+
+// 切用户：权限、待审批单可能都变了，重新拉一遍（不动当前正在看的版本）
+watch(
+  () => auth.userId,
+  async () => {
+    await planning.loadPermissions(true)
+    await planning.syncApproval()
+  },
+)
 </script>
 
 <template>
@@ -170,39 +231,39 @@ onMounted(async () => {
     <div class="page-head">
       <h1>{{ view?.project.name ?? '开发策划' }}</h1>
       <span v-if="view" class="tag mono">{{ view.project.code }}</span>
-      <select
-        v-if="view"
-        class="select"
-        style="width: 190px; height: 28px"
-        :value="editable ? 'current' : view.revision.id"
-        @change="onPickVersion"
-      >
-        <option value="current">最新（草稿）</option>
-        <option v-for="v in revisions" :key="v.id" :value="v.id">
-          V{{ v.rev_no }} · {{ v.status === 'draft' ? '草稿' : '已发布' }}{{ v.published_at ? ' · ' + v.published_at.slice(5, 10) : '' }}
-        </option>
-      </select>
-      <span v-if="view" class="badge" :class="editable ? 'warn' : 'ok'">
-        V{{ view.revision.rev_no }} · {{ editable ? '草稿' : '历史版 · 只读' }}
-      </span>
       <div class="spacer" style="flex: 1" />
-      <button v-if="!editable" class="btn sm" @click="backToCurrent">回到当前版</button>
-      <button v-if="editable" class="btn primary" @click="publish">升版</button>
-      <button v-else class="btn" @click="openDraft">开新草稿</button>
     </div>
 
-    <div v-if="view && !editable" class="card history-note">
-      <strong>V{{ view.revision.rev_no }} 已归档，只读。</strong>
-      历史版是发布时的快照，不支持保存；要改请回到当前版编辑后再升版。
-      <div v-if="view.revision.reason" class="small muted" style="margin-top: 4px">
-        本版升版原因：{{ view.revision.reason }}
-      </div>
+    <ApprovalBar
+      v-if="view"
+      :rev="view.revision"
+      :revisions="revisions"
+      scope-label="开发策划"
+      :can-edit="editable"
+      :has-edit-perm="Boolean(perm?.can_edit)"
+      :can-submit="canSubmit"
+      :can-approve="canApprove"
+      :is-admin="isAdmin"
+      :actor-id="actorId"
+      :pending-approval="pendingApproval"
+      @pick-version="onPickVersion"
+      @submit="onSubmit"
+      @cancel-submit="onCancelSubmit"
+      @approve="onApprove"
+      @reject="onReject"
+      @publish="onPublish"
+      @restore="onRestore"
+    />
+
+    <div v-if="view && !editable && !pendingApproval" class="card history-note" style="margin-top: -4px">
+      <strong>当前只读。</strong>
+      {{ view.revision.status === 'published' ? '这是已发布的历史快照，不支持保存；要改请回到当前版草稿。' : '当前账号在该项目没有编辑权限（可在页头切换用户，或联系项目管理员授权）。' }}
     </div>
 
     <div v-if="loading" class="card empty-state">加载中…</div>
 
     <template v-else-if="view && catalog">
-      <!-- 历史版：整块 fieldset 一次性禁用全部控件，改动只留在内存视图，保存/升版在页头就被拦住 -->
+      <!-- 只读 / 审批中：整块 fieldset 一次性禁用全部控件，保存/提交在页头就被拦住，后端也会 403/409 兜底 -->
       <fieldset class="plain-fieldset" :disabled="!editable">
       <!-- 项目信息 -->
       <div class="card">

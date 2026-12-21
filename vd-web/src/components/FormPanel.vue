@@ -32,16 +32,20 @@ const dirtyKeys = computed(() =>
 
 async function save() {
   if (!dirtyKeys.value.length) return
-  await props.ctx.saveForm(
-    dirtyKeys.value.map((key) => ({
-      page_key: props.ctx.data.value?.page_key ?? '',
-      section_key: sectionKey.value,
-      field_key: key,
-      value_text: draft[key] === '' ? null : draft[key],
-    })),
-  )
-  toast.push('已保存', 'ok')
-  reset()
+  try {
+    await props.ctx.saveForm(
+      dirtyKeys.value.map((key) => ({
+        page_key: props.ctx.data.value?.page_key ?? '',
+        section_key: sectionKey.value,
+        field_key: key,
+        value_text: draft[key] === '' ? null : draft[key],
+      })),
+    )
+    toast.push('已保存', 'ok')
+    reset()
+  } catch (e) {
+    toast.push(e instanceof Error ? e.message : '保存失败', 'err')
+  }
 }
 </script>
 

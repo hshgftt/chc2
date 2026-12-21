@@ -1,6 +1,6 @@
 # vd-web —— VD 项目管理系统前端
 
-Vue 3 + TypeScript + Vite，无 UI 框架、无状态库。左侧目录树按《最新需求说明》的
+Vue 3 + TypeScript + Vite + Pinia（状态管理），无 UI 框架。左侧目录树按《最新需求说明》的
 三级结构走，右侧明细页完全由后端 payload 驱动：前端不硬编码指标名、字段名、
 悬架方案或衬套清单，换平台 / 换悬架 / 接口多下发一个部件模块都不用改前端。
 
@@ -45,7 +45,7 @@ npm run dev -- --port 5180 --strictPort
 ```
 
 路由：`/dashboard`、`/platform/:platformId/:pageKey`、`/p/:projectId/planning`、
-`/s/:subId/target`、`/s/:subId/modules`、`/projects`。
+`/s/:subId/target`、`/s/:subId/modules`、`/projects`、`/approvals`（审批中心，从页头「待我审批」徽标进入，不占一级目录）。
 
 ## 状态管理（Pinia）
 
@@ -53,20 +53,23 @@ npm run dev -- --port 5180 --strictPort
 
 | store | 管什么 | 谁在用 |
 | --- | --- | --- |
-| `auth` | 假登录用户（`X-User-Id`，`localStorage['vd.userId']`） | `api/client.ts`（请求头）、`App.vue` 顶栏 |
+| `auth` | 假登录（`userId` 存工号，`localStorage['vd.userId']`，请求头 `X-User-Id`）、`users` 用户列表、按 `scope_type:scope_id` 缓存的 `permissions`（`can_edit/can_submit/can_approve/can_manage/is_admin`）；切用户清空权限缓存 | `api/client.ts`（请求头）、`App.vue` 用户切换、`usePageView` / `planning` 权限判定 |
 | `toast` | 全局轻提示队列 | `useToast()` 兼容入口、`App.vue` |
 | `meta` | 主数据 / 字典缓存：品牌、平台、竞品车型、体系常量 `catalog`、各平台悬架方案、项目版本列表；并发请求去重 | 开发策划、目标定义、平台页、`RevisionBar`、项目列表 |
 | `nav` | 左侧目录树（平台 / 项目 / 子项目懒加载）+ 面包屑名字缓存，`PLATFORM_PAGES` 常量 | `NavTree`、`App.vue` 面包屑、各页登记名字 |
-| `pageView` | 页面装配结果状态机，按 `kind:scopeId:pageKey` 分槽：`data` / `revisions` / `pending` 格子 / `loading` / `saving` / `error`，切版本、升版、引用钉住、保存 cells/form/sources/notes、BDS | `composables/usePageView.ts` 把它包成 `PageContext` 门面给所有面板组件 |
-| `planning` | 开发策划页：`view`、版本列表、`profile/directions/params/subForm` 编辑草稿、调校策划 / 清单 / 里程碑写入、发布与开草稿 | `PlanningView.vue` |
+| `pageView` | 页面装配结果状态机，按 `kind:scopeId:pageKey` 分槽：`data` / `revisions` / `pending` 格子 / `conflict`（409 冲突明细）/ `loading` / `saving` / `error`；切版本、提交审批、撤销、恢复历史、管理员发布、引用钉住、乐观锁保存、BDS | `composables/usePageView.ts` 把它包成 `PageContext` 门面给所有面板组件 |
+| `planning` | 开发策划页：`view`、版本列表、`perm` 权限、`profile/directions/params/subForm` 编辑草稿、调校策划 / 清单 / 里程碑写入、提交审批 / 撤销 / 恢复历史 / 管理员发布；写操作统一 `guardEditable()` 守卫 | `PlanningView.vue` |
+| `approval` | 审批中心：`todo`（待我审批）/ `mine`（我提交的）/ `all`、`pendingByScope`（某作用域最新 pending 单，版本条展示提交人 / 能否裁决）、`approve / reject` | `ApprovalsView.vue`、`App.vue` 待审批徽标、`RevisionBar` / `PlanningView` 审批条、`usePageView` |
+| `notify` | 通知中心：`items`、`unread`；`load / markRead / markAllRead` | `App.vue` 铃铛下拉（60s 轮询）、审批动作后刷新 |
 | `dashboard` | 车型看板行数据 | `DashboardView.vue` |
 
 约定：
 
 - store 里放「数据 + 异步动作」；纯展示配置（`PARAM_GROUPS`、`DETAIL_FIELDS`、列标题映射）留在组件。
-- `usePageView(scope, pageKey)` 是组件门面：状态和动作都在 `pageView` store 的槽位里（切页回来不丢、防抖保存定时器不随组件卸载中断），组件拿到的还是原来的 `PageContext` 形状。
-- 保存策略仍是「本地 pending → 450ms 防抖批量 PUT → 用后端回传 payload 覆盖本地」，不在前端重算判定。
-- 主数据（catalog / brands / platforms / vehicles / schemes / projectRevisions）在 `meta` store 里按需加载一次全站复用；项目发布 / 开草稿后调用 `invalidateProjectRevisions` 让目标定义页的引用下拉重新取。
+- `usePageView(scope, pageKey)` 是组件门面：状态和动作都在 `pageView` store 的槽位里（切页回来不丢、防抖保存定时器不随组件卸载中断），组件拿到的还是原来的 `PageContext` 形状；另外透出 `permissions / pendingApproval / conflict / editable / isHistory / isPendingReview / submit / cancelSubmit / restore / resolveConflictRefresh / resolveConflictForce`。
+- 保存策略：「本地 pending → 450ms 防抖批量 PUT（每格带服务端 `version`）→ 用后端回传 payload 覆盖本地」，不在前端重算判定；409 `STALE_VERSION` 时保留 pending 并弹冲突框，用户选「采用服务器最新值（放弃我的修改）」或「用我的值覆盖（`force=true`）」。
+- `editable` = 版本是草稿（`revision.is_editable`）且当前用户有该作用域编辑权限（`permissions.can_edit`）——fail-closed，权限没加载到一律只读；切用户时 `auth` 清空权限缓存，`usePageView` / `PlanningView` 监听 `auth.userId` 重新拉权限与待审批单。
+- 主数据（catalog / brands / platforms / vehicles / schemes / projectRevisions）在 `meta` store 里按需加载一次全站复用；提交 / 通过 / 发布 / 恢复后调用 `invalidateProjectRevisions` 让目标定义页的引用下拉重新取。
 
 ## 后端 payload 怎么落到组件
 
@@ -102,25 +105,32 @@ PageView {
   只显示模块名 —— 保证接口补齐后自动出现。
 - 零部件行名由后端拼好（如「下摆臂前衬套 · 静刚度」），前端不再靠猜字段。
 
-## 版本切换与引用（页头那条版本栏）
+## 版本切换、审批与引用（页头那条审批条）
 
-`src/components/RevisionBar.vue` + `src/composables/usePageView.ts` 一起实现三件事：
+`src/components/ApprovalBar.vue`（纯展示，页面级与开发策划页共用）+ `RevisionBar.vue`（页面级包装：接 `PageContext`、冲突弹窗、引用选择）+ `usePageView.ts` / `planning` store 实现：
 
 | 能力 | 交互 | 实现要点 |
 | --- | --- | --- |
-| 看历史版 | 页头下拉选 `V3 · 已发布` | 走 `?revision=<id>`，后端返回同一份 payload 且 `revision.is_editable=false`；页面打「历史版 · 只读」徽标 + 只读提示（含该版升版原因），保存/升版按钮禁用 |
-| 停靠版本 | 刷新还停在看过的那一版 | `localStorage['vd.stopRev:<pathname>']` 记住本页停靠版本；版本不存在时自动回退当前版并清 key |
-| 升版 | 点「升版」→ 填原因 → 确认 | 先 `POST /revisions/{id}/publish`，再 `POST /revisions/{id}/draft`：上一版归档、下一版草稿就绪，页面自动回到可编辑的草稿；第 2 版起原因必填 |
-| 引用开发策划 | 目标定义页页头下拉 | 默认「跟随最新已发布（活表）」，可钉到某个已发布项目版；钉住后本页仍可编辑/保存/升版，只提交本页字段。历史版视图下该下拉禁用（钉的是草稿）。上游开发策划发了新版时，页头出现「有新版本 Vn / 开发策划已更新 Vn」提示和「采用 Vn」按钮（一键钉到最新已发布版） |
-| 全部已归档 | 历史版且没有任何草稿 | 显示「开启新版本」按钮，从上一版克隆出新草稿，避免"看得见改不了"卡死 |
+| 看历史版 | 页头下拉选 `V3 · 已发布` | 走 `?revision=<id>`，后端返回 payload 且 `revision.is_editable=false`；徽标「历史版 · 只读」+ 只读提示（含升版原因），保存/提交/发布按钮隐藏，下拉与引用选择禁用 |
+| 停靠版本 | 刷新还停在看过的那一版 | `localStorage['vd.stopRev:<pathname>']`；版本不存在自动回退当前版并清 key |
+| 提交审批 | 草稿态点「提交审批」→ 弹窗填升版原因（第 2 版起必填）+ 提交说明 | `POST /revisions/{id}/submit`；对象是当前草稿（即使正在看历史版）；成功后整页变为「审批中 · 锁写」，`pending_review` 时编辑控件全禁用 + 提示提交人/时间/原因 |
+| 审批通过 / 驳回 | 审批人（且不是提交人）在版本条或审批中心看到「通过」「驳回」 | `POST /approvals/{id}/approve|reject`；通过后版本发布 + 后端自动克隆下一版草稿，页面刷新回新草稿可编辑；驳回必填意见，退回草稿可继续改；提交人本人审批被后端 403 `SELF_APPROVAL_FORBIDDEN` |
+| 撤销提交 | 「审批中」时提交人本人或管理员看到「撤销提交」 | `POST /revisions/{id}/cancel`，退回草稿 |
+| 管理员直接发布 | 管理员在草稿态看到「直接发布」（弹窗填原因） | `POST /revisions/{id}/publish`，普通用户 403 `ADMIN_ONLY`；发布后自动开下一版草稿 |
+| 恢复历史版 | 看已发布版时点「恢复此版本到草稿」→ 确认 | `POST /revisions/{草稿id}/restore {from_revision_id}`，把历史版的值与引用写回当前草稿（覆盖草稿内容，历史版不变）；没有可写草稿或无编辑权限时按钮禁用；审批中 409 `REVISION_LOCKED` |
+| 保存冲突（乐观锁） | 编辑并保存返回 409 `STALE_VERSION` → 弹冲突框（字段/维度/你基于的版本/服务器版本/最后修改时间） | 「采用服务器最新值（放弃我的改动）」=`resolveConflictRefresh`（清 pending 重载）；「用我的值覆盖」=`resolveConflictForce`（`force=true` 重发整批）；冲突未解决前「提交审批」被拦住 |
+| 权限只读 | 无编辑权限的账号（如审批人/只读） | 显示「只读权限」徽标，隐藏提交/发布/撤销，单元格与表单只读；开发策划页整块 `<fieldset :disabled>`；后端 403 `FORBIDDEN` 兜底 |
+| 引用开发策划 | 目标定义页页头下拉 + 上游更新提示 | 默认「跟随最新已发布（活表）」，可钉到某个已发布项目版；`ref_pin.stale` 或钉住版本落后于最新已发布时出现「开发策划已更新 / 有新版本 Vn」+「采用 Vn」一键钉到最新；提交/通过时引用冻结为 pinned；看历史版或无编辑权限时禁用 |
 
-只读版不强依赖逐个控件的 `disabled`：开发策划页整块内容包在 `<fieldset :disabled>` 里，
-目标定义/平台页由 `PanelTable` 的 `canEdit` 统一传 `readonly`，写请求在服务层也会被 409 拦。
+`App.vue` 顶栏：用户下拉切换（10000 管理员 / 10086 刘博 / 10087 平台主管，切换后清空权限与审批缓存并重新拉取）、「待我审批 N」徽标（进 `/approvals`）、通知铃铛（未读红点、下拉列表、点条目标已读并跳转、全部已读，60s 轮询）。
+`ApprovalsView.vue`：待我审批 / 我提交的 / 全部审批单（按状态筛选），行内通过 / 驳回（弹窗填意见）、查看页面。
 
 ## 已知边界
 
-- 假登录：`api/client.ts` 从 Pinia `auth` store 取用户 id 放进请求头 `X-User-Id`（初始 10000），没有鉴权拦截。
+- 假登录：`api/client.ts` 从 Pinia `auth` store 取工号放进请求头 `X-User-Id`，没有真正的登录鉴权；用户 / 成员管理目前只暴露了 API，没有专门的成员授权界面。
+- 通知投递：站内信落库即可见（`status=sent`）；`email` / `im` 渠道后端 worker 默认是 dry-run（未接 SMTP / IM）。
+- 提醒扫描（`POST /reminders/scan`）目前没有定时调度，需要管理员手动触发或后续接 cron。
+- 表单（`FormPanel`）保存暂不带 `version`（不做乐观锁校验）；单元格（`PanelTable`）的乐观锁与冲突弹窗已完整接入。
 - 未做：数据对比页、平台设置、文档导出、虚拟调校/实车验证具体内容（需求文档里也是待澄清）。
-- 平台结构接口目前用种子样例（`vd-server/app/seed.py` 里的 `_sample_interface`），
-  真接口接入后只需替换同步入口，表结构与前端都不动。
-- 没有前端自动化测试，只有 `vue-tsc` 类型检查和人工冒烟。
+- 平台结构接口种子来自 `vd-server/app/seed_data/platform_fixture.json`（35 模块）；真接口接入后只需替换同步入口，表结构与前端都不动。
+- 没有前端自动化测试，只有 `vue-tsc` 类型检查、`vite build` 和人工浏览器冒烟。

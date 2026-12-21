@@ -24,3 +24,5 @@ vd-web/vite.err.log
 .idea/
 .DS_Store
 Thumbs.db
+# 日志
+*.log

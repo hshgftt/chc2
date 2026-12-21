@@ -5,7 +5,15 @@ import { useToast } from '@/composables/useToast'
 import { ApiError } from '@/api/client'
 import type { Revision } from '@/api/types'
 import { useMetaStore } from '@/stores/meta'
+import { useAuthStore } from '@/stores/auth'
+import { useApprovalStore } from '@/stores/approval'
+import { fmtDateTime } from '@/utils/time'
+import ApprovalBar from './ApprovalBar.vue'
 
+/**
+ * 页面级版本 / 审批条：把 ApprovalBar 接到 pageView 的 PageContext 上，
+ * 并负责（1）目标定义页的「引用开发策划」选择，（2）409 乐观锁冲突弹窗。
+ */
 const props = defineProps<{
   ctx: PageContext
   scopeLabel: string
@@ -14,32 +22,113 @@ const props = defineProps<{
 }>()
 const toast = useToast()
 const meta = useMetaStore()
+const auth = useAuthStore()
+const approvalStore = useApprovalStore()
 
 const data = computed(() => props.ctx.data.value)
 const rev = computed(() => data.value?.revision ?? null)
-const statusClass = computed(() => (rev.value?.status === 'draft' ? 'warn' : 'ok'))
-const isHistory = computed(() => Boolean(rev.value && rev.value.status !== 'draft'))
+const isHistory = computed(() => props.ctx.isHistory.value)
+const perm = computed(() => props.ctx.permissions.value)
+const actorId = computed(() => perm.value?.user_id ?? auth.currentUserId)
 
-const showPublish = ref(false)
-const reason = ref('')
-const needReason = computed(() => (rev.value?.rev_no ?? 1) > 1)
+function fail(e: unknown, fallback: string) {
+  toast.push(e instanceof ApiError ? e.message : fallback, 'err')
+}
 
-/* 版本下拉：草稿 + 全部历史版，选中即只读查看 */
-const versions = computed(() => props.ctx.revisions.value)
-/** 没有草稿 = 全部归档（例如别的同事刚升完版）：此时需要一个「开启新版本」的入口 */
-const hasDraft = computed(() => versions.value.some((v) => v.status === 'draft'))
-const draftLabel = computed(() => (hasDraft.value ? '最新（草稿）' : '最新（已发布）'))
-
-async function onPickVersion(event: Event) {
-  const value = (event.target as HTMLSelectElement).value
+async function onPickVersion(id: string | null) {
   try {
-    await props.ctx.switchRevision(value === 'current' ? null : value)
+    await props.ctx.switchRevision(id)
   } catch (e) {
-    toast.push(e instanceof ApiError ? e.message : '切换版本失败', 'err')
+    fail(e, '切换版本失败')
   }
 }
 
-/* 引用开发策划：跟随最新（活表）或钉住某个已发布版；版本列表来自 meta store 缓存 */
+async function onSubmit(payload: { reason: string | null; comment: string | null }) {
+  try {
+    await props.ctx.submit(payload)
+    toast.push('已提交审批，等待审批人处理')
+  } catch (e) {
+    fail(e, '提交审批失败')
+  }
+}
+
+async function onCancelSubmit() {
+  try {
+    await props.ctx.cancelSubmit()
+    toast.push('已撤销提交，版本退回草稿')
+  } catch (e) {
+    fail(e, '撤销提交失败')
+  }
+}
+
+async function onApprove(payload: { approvalId: string; comment: string | null }) {
+  try {
+    const res = await approvalStore.approve(payload.approvalId, payload.comment)
+    await props.ctx.refreshAfterAction()
+    if (props.projectId) meta.invalidateProjectRevisions(props.projectId)
+    const next = res.next_draft ? `，已自动开 V${res.next_draft.rev_no} 草稿` : ''
+    toast.push(`已通过并发布 V${res.revision.rev_no}${next}`)
+  } catch (e) {
+    fail(e, '审批失败')
+  }
+}
+
+async function onReject(payload: { approvalId: string; comment: string }) {
+  try {
+    await approvalStore.reject(payload.approvalId, payload.comment)
+    await props.ctx.refreshAfterAction()
+    toast.push('已驳回，版本退回草稿')
+  } catch (e) {
+    fail(e, '驳回失败')
+  }
+}
+
+async function onPublish(reason: string | null) {
+  try {
+    await props.ctx.publish(reason ?? undefined)
+    if (props.projectId) meta.invalidateProjectRevisions(props.projectId)
+    toast.push('已发布，该版本冻结；已自动开下一版草稿')
+  } catch (e) {
+    fail(e, '发布失败')
+  }
+}
+
+async function onRestore(fromRevisionId: string) {
+  try {
+    await props.ctx.restore(fromRevisionId)
+    toast.push('已把历史版内容恢复到当前草稿')
+  } catch (e) {
+    fail(e, '恢复失败')
+  }
+}
+
+/* ---------------------------------------------------------------- 冲突处理 */
+const conflict = computed(() => props.ctx.conflict.value)
+const busy = ref(false)
+async function conflictRefresh() {
+  busy.value = true
+  try {
+    await props.ctx.resolveConflictRefresh()
+    toast.push('已刷新为服务器最新值，你的未保存改动已放弃')
+  } catch (e) {
+    fail(e, '刷新失败')
+  } finally {
+    busy.value = false
+  }
+}
+async function conflictForce() {
+  busy.value = true
+  try {
+    await props.ctx.resolveConflictForce()
+    toast.push('已用你的值覆盖保存')
+  } catch (e) {
+    fail(e, '覆盖保存失败')
+  } finally {
+    busy.value = false
+  }
+}
+
+/* ---------------------------------------------------------------- 引用开发策划 */
 const refBusy = ref(false)
 const refOptions = computed<Revision[]>(() => (props.projectId ? meta.projectRevisions[props.projectId] ?? [] : []))
 const latestPublished = computed<Revision | null>(() => {
@@ -75,7 +164,7 @@ async function onPickRef(event: Event) {
     if (props.projectId) await meta.loadProjectRevisions(props.projectId, true)
     toast.push(value === 'latest' ? '已改回跟随最新已发布' : '已钉住该引用版本')
   } catch (e) {
-    toast.push(e instanceof ApiError ? e.message : '设置引用失败', 'err')
+    fail(e, '设置引用失败')
   } finally {
     refBusy.value = false
   }
@@ -91,33 +180,9 @@ async function adoptLatest() {
     await meta.loadProjectRevisions(props.projectId, true)
     toast.push(`已改为引用开发策划 V${hint.latest.rev_no}`)
   } catch (e) {
-    toast.push(e instanceof ApiError ? e.message : '设置引用失败', 'err')
+    fail(e, '设置引用失败')
   } finally {
     refBusy.value = false
-  }
-}
-
-async function doPublish() {
-  if (needReason.value && !reason.value.trim()) {
-    toast.push('第 2 版起发布必须填写升版原因', 'err')
-    return
-  }
-  try {
-    await props.ctx.publish(reason.value.trim() || undefined)
-    showPublish.value = false
-    reason.value = ''
-    toast.push('已发布，该版本冻结')
-  } catch (e) {
-    toast.push(e instanceof ApiError ? e.message : '发布失败', 'err')
-  }
-}
-
-async function doDraft() {
-  try {
-    await props.ctx.openDraft()
-    toast.push('已开新草稿，内容从上一版克隆')
-  } catch (e) {
-    toast.push(e instanceof ApiError ? e.message : '开草稿失败', 'err')
   }
 }
 
@@ -125,28 +190,39 @@ onMounted(loadRefOptions)
 </script>
 
 <template>
-  <div v-if="rev" class="card">
-    <div class="hstack wrap" style="gap: 10px">
-      <span class="badge">{{ scopeLabel }}</span>
+  <div v-if="rev">
+    <ApprovalBar
+      :rev="rev"
+      :revisions="props.ctx.revisions.value"
+      :scope-label="scopeLabel"
+      :can-edit="props.ctx.editable.value"
+      :has-edit-perm="Boolean(perm?.can_edit)"
+      :can-submit="Boolean(perm?.can_submit) && Boolean(perm?.can_edit)"
+      :can-approve="Boolean(perm?.can_approve)"
+      :is-admin="Boolean(perm?.is_admin)"
+      :actor-id="actorId"
+      :pending-approval="props.ctx.pendingApproval.value"
+      :pending-count="props.ctx.pendingCount.value"
+      :saving="props.ctx.saving.value"
+      show-save
+      @pick-version="onPickVersion"
+      @flush="props.ctx.flush()"
+      @submit="onSubmit"
+      @cancel-submit="onCancelSubmit"
+      @approve="onApprove"
+      @reject="onReject"
+      @publish="onPublish"
+      @restore="onRestore"
+    />
 
-      <select class="select" style="width: 190px; height: 28px" :value="isHistory ? rev.id : 'current'" @change="onPickVersion">
-        <option value="current">{{ draftLabel }}</option>
-        <option v-for="v in versions" :key="v.id" :value="v.id">
-          V{{ v.rev_no }} · {{ v.status === 'draft' ? '草稿' : '已发布' }}{{ v.published_at ? ' · ' + v.published_at.slice(5, 10) : '' }}
-        </option>
-      </select>
-
-      <span class="badge" :class="isHistory ? 'ok' : statusClass">{{ isHistory ? '历史版 · 只读' : '草稿' }}</span>
-      <span v-if="rev.published_at" class="small muted">发布于 {{ rev.published_at.slice(0, 10) }}</span>
-      <button v-if="isHistory" class="btn sm" @click="props.ctx.switchRevision(null)">回到当前版</button>
-      <button v-if="isHistory && !hasDraft" class="btn sm primary" @click="doDraft">开启新版本</button>
-
-      <template v-if="projectId">
-        <span class="small muted" style="margin-left: 6px">引用开发策划</span>
+    <!-- 目标定义页：引用开发策划 -->
+    <div v-if="projectId && data" class="card" style="padding: 10px 18px">
+      <div class="hstack wrap" style="gap: 10px">
+        <span class="small muted">引用开发策划</span>
         <select
           class="select"
-          style="width: 210px; height: 28px"
-          :disabled="refBusy || isHistory"
+          style="width: 240px; height: 28px"
+          :disabled="refBusy || isHistory || !props.ctx.editable.value"
           :value="pinInfo?.pinned ? pinInfo.revision_id ?? 'latest' : 'latest'"
           @change="onPickRef"
         >
@@ -169,43 +245,51 @@ onMounted(loadRefOptions)
           >
             {{ upstreamHint.kind === 'stale' ? '开发策划已更新' : '有新版本' }} V{{ upstreamHint.latest.rev_no }}
           </span>
-          <button class="btn sm" :disabled="refBusy || isHistory" @click="adoptLatest">
+          <button class="btn sm" :disabled="refBusy || isHistory || !props.ctx.editable.value" @click="adoptLatest">
             采用 V{{ upstreamHint.latest.rev_no }}
           </button>
         </template>
-      </template>
-
-      <div class="spacer" style="flex: 1" />
-      <span v-if="props.ctx.pendingCount.value" class="badge gray">待保存 {{ props.ctx.pendingCount.value }} 格</span>
-      <span v-if="props.ctx.saving.value" class="badge gray">保存中…</span>
-      <button class="btn sm" :disabled="isHistory || !props.ctx.pendingCount.value" @click="props.ctx.flush()">立即保存</button>
-      <button v-if="!isHistory" class="btn sm primary" @click="showPublish = true">升版</button>
+        <span class="small muted">提交审批/审批通过时引用会冻结为 pinned 版本</span>
+      </div>
     </div>
 
-    <!-- 历史版：能看不能改，升版原因从该版记录里取 -->
-    <div v-if="isHistory" class="history-note">
-      <strong>V{{ rev.rev_no }} 已归档，只读。</strong>
-      历史版为发布时的快照，不支持保存；如需修改请{{ hasDraft ? '回到当前版编辑后升版' : '点「开启新版本」克隆出新草稿再改' }}。
-      <div v-if="rev.reason" class="small muted" style="margin-top: 4px">本版升版原因：{{ rev.reason }}</div>
+    <div v-if="props.ctx.error.value && !conflict" class="small" style="color: var(--bad); margin: -6px 0 12px">
+      {{ props.ctx.error.value }}
     </div>
-    <div v-if="props.ctx.error.value" class="small" style="color: var(--bad); margin-top: 8px">{{ props.ctx.error.value }}</div>
   </div>
 
-  <div v-if="showPublish" class="mask" @click.self="showPublish = false">
-    <div class="modal" style="max-width: 460px">
-      <div class="modal-head">升版：把 V{{ rev?.rev_no }} 发布为归档版本</div>
+  <!-- 409 乐观锁冲突弹窗 -->
+  <div v-if="conflict && conflict.length" class="mask">
+    <div class="modal" style="max-width: 560px">
+      <div class="modal-head">保存冲突：这些格子已被其他人修改（409 STALE_VERSION）</div>
       <div class="modal-body">
         <p class="small muted" style="margin-top: 0">
-          发布后该版本冻结、不可修改；下一版草稿从它克隆。目标定义跟随最新的引用会在发布时冻结为当前项目最新已发布版。
+          你提交的整批改动都没有落库。请选择「采用服务器最新值」放弃自己的未保存改动，或「用我的值覆盖」强制保存。
         </p>
-        <div class="field">
-          <label>升版原因{{ needReason ? '（必填）' : '（首发可留空）' }}</label>
-          <textarea v-model="reason" class="textarea" placeholder="例：基础车由汉改为海豹，客观目标按新平台重算" />
-        </div>
+        <table class="grid">
+          <thead>
+            <tr>
+              <th>字段</th>
+              <th>维度 / 表单</th>
+              <th>你基于的版本</th>
+              <th>服务器当前版本</th>
+              <th>最后修改人</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(c, i) in conflict" :key="i">
+              <td class="mono small">{{ c.field_key ?? c.form_key ?? '—' }}</td>
+              <td class="mono small">{{ c.dim_key ?? c.section_key ?? '—' }}</td>
+              <td class="small">V{{ c.expected_version ?? '—' }}</td>
+              <td class="small">V{{ c.current_version ?? '—' }}</td>
+              <td class="small muted">{{ fmtDateTime(c.updated_at) }}</td>
+            </tr>
+          </tbody>
+        </table>
       </div>
       <div class="modal-foot">
-        <button class="btn" @click="showPublish = false">取消</button>
-        <button class="btn primary" @click="doPublish">确认发布</button>
+        <button class="btn" :disabled="busy" @click="conflictRefresh">采用服务器最新值（放弃我的改动）</button>
+        <button class="btn primary" :disabled="busy" @click="conflictForce">用我的值覆盖</button>
       </div>
     </div>
   </div>

@@ -30,6 +30,7 @@ export const router = createRouter({
       props: true,
     },
     { path: '/projects', name: 'projects', component: () => import('@/views/ProjectListView.vue') },
+    { path: '/approvals', name: 'approvals', component: () => import('@/views/ApprovalsView.vue') },
     { path: '/s/:subId/modules', name: 'modules', component: () => import('@/views/PlatformModulesView.vue'), props: true },
     { path: '/:pathMatch(.*)*', redirect: '/dashboard' },
   ],

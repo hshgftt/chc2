@@ -64,6 +64,10 @@ export interface Cell {
   num_min?: number | null
   num_max?: number | null
   text_value?: string | null
+  /** 乐观锁版本：写回时原样带回 version，服务端冲突返回 409 STALE_VERSION */
+  version?: number | null
+  updated_by?: string | null
+  updated_at?: string | null
 }
 
 export interface PageRow {
@@ -133,6 +137,7 @@ export interface FormValueIn {
   section_key: string
   field_key: string
   value_text: string | null
+  version?: number | null
 }
 
 export interface SourceItem {
@@ -163,6 +168,142 @@ export interface CellIn {
   num_min?: number | null
   num_max?: number | null
   text_value?: string | null
+  /** 服务端该格当前版本；带上去做乐观锁校验 */
+  version?: number | null
+}
+
+/** 409 STALE_VERSION 冲突明细 */
+export interface ConflictItem {
+  row_id?: string
+  field_key?: string
+  dim_key?: string
+  form_key?: string
+  section_key?: string
+  expected_version?: number | null
+  current_version?: number | null
+  updated_by?: string | null
+  updated_at?: string | null
+}
+
+export type ScopeType = 'platform' | 'project' | 'sub_project'
+
+/** 二期：审批单 */
+export interface Approval {
+  id: string
+  revision_id: string
+  scope_type: ScopeType
+  scope_id: string
+  scope_label: string
+  rev_no: number | null
+  revision_status: string | null
+  status: 'pending' | 'approved' | 'rejected' | 'cancelled'
+  status_label: string
+  reason: string | null
+  comment: string | null
+  submitted_by: string | null
+  submitted_by_name: string | null
+  submitted_at: string | null
+  decided_by: string | null
+  decided_by_name: string | null
+  decided_at: string | null
+  decision_comment: string | null
+  can_decide: boolean
+}
+
+/** 二期：用户 / 权限 / 成员 */
+export interface UserAccount {
+  id: string
+  employee_no: string
+  name: string
+  email?: string | null
+  is_admin: boolean
+  status: string
+}
+
+export interface Permissions {
+  user_id: string
+  employee_no: string
+  name: string
+  is_admin: boolean
+  roles: string[]
+  role_labels: string[]
+  can_view: boolean
+  can_edit: boolean
+  can_submit: boolean
+  can_approve: boolean
+  can_manage: boolean
+}
+
+export interface Member {
+  id: string
+  scope_type: ScopeType
+  scope_id: string
+  user_id: string
+  user_name: string | null
+  employee_no: string | null
+  email: string | null
+  role: string
+  role_label: string
+  domain_key: string
+  created_at: string | null
+}
+
+/** 二期：通知 / 提醒规则 / 审计 */
+export interface NotificationItem {
+  id: string
+  user_id: string
+  scope_type: ScopeType
+  scope_id: string
+  event_type: string
+  title: string
+  body: string | null
+  link: string | null
+  payload: Record<string, unknown>
+  channel: string
+  status: string
+  attempts: number
+  sent_at: string | null
+  read_at: string | null
+  error: string | null
+  created_at: string | null
+}
+
+export interface ReminderRule {
+  id: string
+  scope_type: ScopeType
+  scope_id: string
+  rule_type: string
+  rule_label: string
+  target_key: string
+  offset_days: number
+  channel: string
+  enabled: boolean
+  created_at: string | null
+}
+
+export interface AuditEvent {
+  id: string
+  event_type: string
+  actor_id: string | null
+  actor_name: string | null
+  target_type: string
+  target_id: string | null
+  scope_type: string | null
+  scope_id: string | null
+  summary: string | null
+  payload: Record<string, unknown>
+  created_at: string | null
+}
+
+export interface SubmitResult {
+  revision: Revision
+  approval: Approval
+}
+
+export interface ApprovalDecisionResult {
+  revision: Revision
+  next_draft?: Revision | null
+  approval: Approval
 }
 
 export interface SourceIn {
