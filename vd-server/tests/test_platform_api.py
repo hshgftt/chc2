@@ -75,8 +75,8 @@ def test_parts_page_rows_come_from_structure(client, platform):
     assert len(names) == len(set(names)), "行名必须唯一（对象 + 静/动刚度）"
     assert all("·" in n for n in names)
 
-    # 接口没下发的模块返回空行，前端据此折叠，不写死
-    assert panels["parts_kc"]["rows"] == []
+    # 接口 fixture 下发了 kc 模块，行不再为空
+    assert panels["parts_kc"]["rows"], "kc 行来自平台结构接口 fixture"
     # 每个零部件面板都带「截图 + 主管确认」两列治理字段
     cols = [c["field_key"] for c in stiffness["row_columns"]]
     assert cols == ["evidence", "confirmed"]
@@ -124,7 +124,7 @@ def test_dashboard_derives_from_projects(client):
     ):
         assert key in row
     assert row["suspension"].startswith("前：")
-    assert row["damper_config"] in {"主动减振器", "被动减振器"}
+    assert row["damper_config"] in {"普通减振器", "云辇C", "云辇A"}
     assert row["brand"] != "wangchao"  # 品牌显示中文名，不是编码
     assert row["doc_warning"] is True
 

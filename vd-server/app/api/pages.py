@@ -13,6 +13,7 @@ from app.schemas import (
     RefPinIn,
     SourceIn,
 )
+from app.services import authz
 from app.services import pageview as pv
 from app.services import versioning as vs
 
@@ -27,7 +28,11 @@ def get_page(
     ref_revision: str | None = Query(default=None, description="临时预览某版开发策划，不落库"),
     session: Session = Depends(session_dep),
 ):
-    return pv.build_page(session, page_key, sub_project_id, revision, ref_revision)
+    view = pv.build_page(session, page_key, sub_project_id, revision, ref_revision)
+    # 首次访问会自动补一条草稿（ensure_draft 里 flush 过），读接口必须 commit 把它落库，
+    # 否则返回的 revision.id 在请求结束后随滚动回而成为幽灵 id。
+    session.commit()
+    return view
 
 
 @router.put("/sub-projects/{sub_project_id}/pages/{page_key}/cells", response_model=PageView)
@@ -38,10 +43,10 @@ def put_cells(
     session: Session = Depends(session_dep),
     actor: UserAccount = Depends(get_actor),
 ):
-    """批量 upsert 值：一格一条 (row, field, dim)，唯一约束保证幂等。"""
-    rev = _require_draft(session, sub_project_id)
+    """批量 upsert 值：一格一条 (row, field, dim)，唯一约束保证幂等；带 version 走乐观锁。"""
+    rev = _require_draft(session, sub_project_id, actor, page_key)
     try:
-        pv.write_cells(session, rev.id, payload.items, actor.id)
+        pv.write_cells(session, rev.id, payload.items, actor.id, force=payload.force)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     session.commit()
@@ -56,7 +61,7 @@ def put_sources(
     session: Session = Depends(session_dep),
     actor: UserAccount = Depends(get_actor),
 ):
-    rev = _require_draft(session, sub_project_id)
+    rev = _require_draft(session, sub_project_id, actor, page_key)
     try:
         pv.put_sources(session, rev.id, sources)
     except ValueError as exc:
@@ -74,7 +79,7 @@ def bds_fill(
     session: Session = Depends(session_dep),
     actor: UserAccount = Depends(get_actor),
 ):
-    rev = _require_draft(session, sub_project_id)
+    rev = _require_draft(session, sub_project_id, actor, page_key)
     sub = session.get(SubProject, sub_project_id)
     if cg_height_mm is None or driving_style is None:
         published = vs.latest_published(session, C.SCOPE_PROJECT, sub.project_id)
@@ -99,7 +104,7 @@ def pin_reference(
 
     传 `ref_revision_id=null` 表示取消钉住，回到「跟随最新已发布」。
     """
-    rev = _require_draft(session, sub_project_id)
+    rev = _require_draft(session, sub_project_id, actor, page_key)
     try:
         pin = pv.pin_reference(session, rev.id, payload.ref_revision_id)
     except LookupError as exc:
@@ -121,17 +126,15 @@ def add_note(
     session: Session = Depends(session_dep),
     actor: UserAccount = Depends(get_actor),
 ):
-    rev = _require_draft(session, sub_project_id)
+    rev = _require_draft(session, sub_project_id, actor, page_key)
     note = pv.add_note(session, rev.id, page_key, payload, actor.id)
     session.commit()
     return {"note_id": note.id}
 
 
-def _require_draft(session: Session, sub_project_id: str) -> Revision:
+def _require_draft(session: Session, sub_project_id: str, actor: UserAccount, page_key: str) -> Revision:
     sub = session.get(SubProject, sub_project_id)
     if sub is None:
         raise HTTPException(status_code=404, detail="子项目不存在")
-    rev = vs.resolve_revision(session, C.SCOPE_SUB_PROJECT, sub_project_id, "current")
-    if rev is not None and rev.status != C.REV_DRAFT:
-        raise HTTPException(status_code=409, detail="已发布版本不可修改，请先升版")
-    return rev or vs.require_draft(session, C.SCOPE_SUB_PROJECT, sub_project_id, "current")
+    authz.require_page_edit(session, actor, C.SCOPE_SUB_PROJECT, sub_project_id, page_key)
+    return vs.require_draft(session, C.SCOPE_SUB_PROJECT, sub_project_id, "current")

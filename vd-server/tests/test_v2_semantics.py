@@ -118,4 +118,4 @@ def test_brand_and_scheme_are_derived_not_tables(client):
     schemes = client.get(f"/api/v1/platforms/{platform['id']}/schemes", params={"domain": "suspension"}).json()
     assert {s["category"] for s in schemes} >= {"前悬架", "后悬架"}
     dampers = client.get(f"/api/v1/platforms/{platform['id']}/damper-types").json()
-    assert {d["damper_type"] for d in dampers} == {"被动减振器", "主动减振器"}
+    assert {d["damper_type"] for d in dampers} == {"普通减振器", "云辇C", "云辇A"}  # 来自平台结构 fixture 的 damper 行

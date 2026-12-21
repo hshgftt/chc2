@@ -17,6 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app import constants as C
+from app.errors import StaleVersionError
 from app.models import (
     FormRow,
     FormValue,
@@ -62,6 +63,9 @@ def _cell_out(value: MetricValue) -> CellOut:
         num_min=float(value.num_min) if value.num_min is not None else None,
         num_max=float(value.num_max) if value.num_max is not None else None,
         text_value=value.text_value,
+        version=value.version or 1,
+        updated_by=value.updated_by,
+        updated_at=value.updated_at,
     )
 
 
@@ -434,8 +438,19 @@ def add_note(session: Session, revision_id: str, page_key: str, payload, actor_i
 
 # ------------------------------------------------------------------ 写
 def write_cells(
-    session: Session, revision_id: str, items: list[CellIn], actor_id: str | None = None
+    session: Session,
+    revision_id: str,
+    items: list[CellIn],
+    actor_id: str | None = None,
+    *,
+    force: bool = False,
 ) -> int:
+    """批量 upsert 值（单事务，整批成功或整批回滚）。
+
+    乐观锁：cell 带 version 时校验当前值版本；不一致即 409 STALE_VERSION，
+    conflicts 列明细（期望版本/当前版本/最后修改人/时间），整批不落库。
+    不带 version 或 force=True 时按整页覆盖语义直接写。
+    """
     row_ids = {i.row_id for i in items}
     valid_rows = set(
         session.execute(select(StructureRow.id).where(StructureRow.id.in_(row_ids))).scalars()
@@ -444,15 +459,42 @@ def write_cells(
     if missing:
         raise ValueError(f"结构行不存在: {sorted(missing)[:3]}")
 
+    # 第一遍：校验乐观锁版本，收集冲突；有冲突直接抛错，不写任何一格
+    existing: dict[tuple[str, str, str], MetricValue] = {}
+    for value in session.execute(
+        select(MetricValue).where(MetricValue.revision_id == revision_id, MetricValue.row_id.in_(row_ids))
+    ).scalars():
+        existing[(value.row_id, value.field_key, value.dim_key)] = value
+
+    conflicts: list[dict] = []
+    if not force:
+        for item in items:
+            expected = getattr(item, "version", None)
+            if expected is None:
+                continue
+            current = existing.get((item.row_id, item.field_key, item.dim_key))
+            current_version = (current.version or 1) if current is not None else 0
+            if current_version != expected:
+                conflicts.append(
+                    {
+                        "row_id": item.row_id,
+                        "field_key": item.field_key,
+                        "dim_key": item.dim_key,
+                        "expected_version": expected,
+                        "current_version": current_version,
+                        "updated_by": current.updated_by if current is not None else None,
+                        "updated_at": current.updated_at.isoformat() if current is not None and current.updated_at else None,
+                    }
+                )
+    if conflicts:
+        raise StaleVersionError(
+            f"有 {len(conflicts)} 格数据已被其他人修改，请刷新后重试", conflicts=conflicts
+        )
+
+    # 第二遍：写入
     for item in items:
-        value = session.execute(
-            select(MetricValue).where(
-                MetricValue.revision_id == revision_id,
-                MetricValue.row_id == item.row_id,
-                MetricValue.field_key == item.field_key,
-                MetricValue.dim_key == item.dim_key,
-            )
-        ).scalar_one_or_none()
+        key = (item.row_id, item.field_key, item.dim_key)
+        value = existing.get(key)
         if value is None:
             value = MetricValue(
                 id=new_id(),
@@ -460,8 +502,10 @@ def write_cells(
                 row_id=item.row_id,
                 field_key=item.field_key,
                 dim_key=item.dim_key,
+                version=1,
             )
             session.add(value)
+            existing[key] = value
         else:
             value.version = (value.version or 1) + 1
         value.value_form = item.value_form
@@ -878,11 +922,44 @@ def _load_form_values(session: Session, revision_id: str) -> dict[tuple[str, str
     return {(row.form_key, row.sub_key, row.field_key): row.value_text for row in rows}
 
 
-def write_form(session: Session, revision_id: str, items, actor_id: str | None = None) -> int:
+def write_form(
+    session: Session,
+    revision_id: str,
+    items,
+    actor_id: str | None = None,
+    *,
+    force: bool = False,
+) -> int:
     """表单值 upsert：入参仍是 (page_key, section_key, field_key)，这里翻译成逻辑域 form_key。
 
     写空就置空，不删行（保留"填过又清空"的痕迹）。
+    乐观锁：item.version 非空时校验 form_value 当前版本；冲突整批回滚 409。
     """
+    if not force:
+        conflicts: list[dict] = []
+        for item in items:
+            expected = getattr(item, "version", None)
+            if expected is None:
+                continue
+            form_key = form_key_for(item.page_key, item.section_key or "")
+            row = fs.get_form_values(session, revision_id, form_key, "").get(item.field_key)
+            current_version = (row.version or 1) if row is not None else 0
+            if current_version != expected:
+                conflicts.append(
+                    {
+                        "form_key": form_key,
+                        "field_key": item.field_key,
+                        "expected_version": expected,
+                        "current_version": current_version,
+                        "updated_by": row.updated_by if row is not None else None,
+                        "updated_at": row.updated_at.isoformat() if row is not None and row.updated_at else None,
+                    }
+                )
+        if conflicts:
+            raise StaleVersionError(
+                f"有 {len(conflicts)} 个字段已被其他人修改，请刷新后重试", conflicts=conflicts
+            )
+
     grouped: dict[str, dict[str, str | None]] = {}
     for item in items:
         form_key = form_key_for(item.page_key, item.section_key or "")
@@ -916,7 +993,7 @@ def build_dashboard(session: Session) -> list[dict]:
         project = session.get(Project, sub.project_id)
         if project is None:
             continue
-        project_rev = vs.get_draft(session, C.SCOPE_PROJECT, project.id) or vs.latest_published(
+        project_rev = vs.get_working(session, C.SCOPE_PROJECT, project.id) or vs.latest_published(
             session, C.SCOPE_PROJECT, project.id
         )
         profile_form = (

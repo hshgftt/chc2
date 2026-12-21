@@ -2,6 +2,7 @@
 
 平台页与车型页共用同一套引擎：页面配方在 views.py，行在 structure_row，
 值在 metric_value / vehicle_source / form_value / note。这里只做"取版本 → 装配 → 写"。
+写操作统一：权限校验（页面配方声明的业务域）→ 草稿校验（审批中锁写）→ 写入（乐观锁）。
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from app.schemas import (
     PageView,
     SourceIn,
 )
+from app.services import authz
 from app.services import pageview as pv
 from app.services import versioning as vs
 
@@ -31,6 +33,7 @@ def list_platforms(session: Session = Depends(session_dep)):
     result = []
     for platform in session.execute(select(Platform).order_by(Platform.sort_no)).scalars():
         draft = vs.get_draft(session, C.SCOPE_PLATFORM, platform.id)
+        pending = vs.resolve_revision(session, C.SCOPE_PLATFORM, platform.id, "current")
         published = vs.latest_published(session, C.SCOPE_PLATFORM, platform.id)
         result.append(
             {
@@ -40,6 +43,7 @@ def list_platforms(session: Session = Depends(session_dep)):
                 "platform_type": platform.platform_type,
                 "status": platform.status,
                 "draft_rev_no": draft.rev_no if draft else None,
+                "pending_rev_no": pending.rev_no if pending and pending.status == C.REV_PENDING_REVIEW else None,
                 "published_rev_no": published.rev_no if published else None,
             }
         )
@@ -53,7 +57,10 @@ def get_platform_page(
     revision: str | None = Query(default="current", description="current / latest / draft / 版本 id"),
     session: Session = Depends(session_dep),
 ):
-    return pv.build_platform_page(session, page_key, platform_id, revision)
+    view = pv.build_platform_page(session, page_key, platform_id, revision)
+    # 首次访问会自动补一条草稿（ensure_draft 里 flush 过），读接口必须 commit 落库
+    session.commit()
+    return view
 
 
 @router.put("/platforms/{platform_id}/pages/{page_key}/cells", response_model=PageView)
@@ -64,9 +71,9 @@ def put_cells(
     session: Session = Depends(session_dep),
     actor: UserAccount = Depends(get_actor),
 ):
-    rev = _require_draft(session, platform_id)
+    rev = _require_draft(session, platform_id, actor, page_key)
     try:
-        pv.write_cells(session, rev.id, payload.items, actor.id)
+        pv.write_cells(session, rev.id, payload.items, actor.id, force=payload.force)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     session.commit()
@@ -81,7 +88,7 @@ def put_sources(
     session: Session = Depends(session_dep),
     actor: UserAccount = Depends(get_actor),
 ):
-    rev = _require_draft(session, platform_id)
+    rev = _require_draft(session, platform_id, actor, page_key)
     try:
         pv.put_sources(session, rev.id, sources)
     except ValueError as exc:
@@ -99,8 +106,8 @@ def put_form(
     actor: UserAccount = Depends(get_actor),
 ):
     """表单值批量 upsert：基本信息、设计原则、仿真方案这些 key-value 页都走这里。"""
-    rev = _require_draft(session, platform_id)
-    pv.write_form(session, rev.id, payload.items, actor.id)
+    rev = _require_draft(session, platform_id, actor, page_key)
+    pv.write_form(session, rev.id, payload.items, actor.id, force=payload.force)
     session.commit()
     return pv.build_platform_page(session, page_key, platform_id, "draft")
 
@@ -113,7 +120,7 @@ def compose_scheme(
     actor: UserAccount = Depends(get_actor),
 ):
     """按「悬架方案 + 动力总成方案」重算平台方案，写回本页表单值。"""
-    rev = _require_draft(session, platform_id)
+    rev = _require_draft(session, platform_id, actor, page_key)
     text = pv.compose_platform_scheme(session, platform_id)
     pv.write_form(
         session,
@@ -139,7 +146,7 @@ def add_note(
     session: Session = Depends(session_dep),
     actor: UserAccount = Depends(get_actor),
 ):
-    rev = _require_draft(session, platform_id)
+    rev = _require_draft(session, platform_id, actor, page_key)
     note = pv.add_note(session, rev.id, page_key, payload, actor.id)
     session.commit()
     return {"note_id": note.id}
@@ -173,11 +180,9 @@ def dashboard(session: Session = Depends(session_dep)):
     }
 
 
-def _require_draft(session: Session, platform_id: str) -> Revision:
+def _require_draft(session: Session, platform_id: str, actor: UserAccount, page_key: str) -> Revision:
     platform = session.get(Platform, platform_id)
     if platform is None:
         raise HTTPException(status_code=404, detail="平台不存在")
-    rev = vs.resolve_revision(session, C.SCOPE_PLATFORM, platform_id, "current")
-    if rev is not None and rev.status != C.REV_DRAFT:
-        raise HTTPException(status_code=409, detail="已发布版本不可修改，请先升版")
-    return rev or vs.require_draft(session, C.SCOPE_PLATFORM, platform_id, "current")
+    authz.require_page_edit(session, actor, C.SCOPE_PLATFORM, platform_id, page_key)
+    return vs.require_draft(session, C.SCOPE_PLATFORM, platform_id, "current")

@@ -36,7 +36,10 @@ def get_structure(
     module_key: str | None = None,
     session: Session = Depends(session_dep),
 ):
-    stmt = select(StructureRow).where(StructureRow.owner_key == platform_id)
+    stmt = select(StructureRow).where(
+        StructureRow.owner_key == platform_id,
+        StructureRow.is_active.is_(True),
+    )
     if module_key:
         stmt = stmt.where(StructureRow.module_key == module_key)
     rows = list(session.execute(stmt.order_by(StructureRow.module_key, StructureRow.sort_no)).scalars())

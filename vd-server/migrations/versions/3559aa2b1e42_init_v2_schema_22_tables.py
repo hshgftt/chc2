@@ -1,8 +1,8 @@
-"""init v2 phase1 schema
+"""init v2 schema (22 tables)
 
-Revision ID: a69607b222fe
+Revision ID: 3559aa2b1e42
 Revises: 
-Create Date: 2026-12-21 21:33:18.681766
+Create Date: 2026-12-21 22:16:21.668619
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from alembic import op
 import sqlalchemy as sa
 
 
-revision = 'a69607b222fe'
+revision = '3559aa2b1e42'
 down_revision = None
 branch_labels = None
 depends_on = None
@@ -77,6 +77,46 @@ def upgrade() -> None:
     sa.PrimaryKeyConstraint('id', name=op.f('pk_vehicle_ref')),
     sa.UniqueConstraint('full_name', name=op.f('uq_vehicle_ref_full_name'))
     )
+    op.create_table('audit_event',
+    sa.Column('id', sa.String(length=36), nullable=False),
+    sa.Column('target_type', sa.String(length=32), nullable=False),
+    sa.Column('target_id', sa.String(length=36), nullable=False),
+    sa.Column('event_type', sa.String(length=48), nullable=False),
+    sa.Column('actor_id', sa.String(length=36), nullable=True),
+    sa.Column('payload', sa.JSON(), nullable=True),
+    sa.Column('created_at', sa.DateTime(), nullable=False),
+    sa.ForeignKeyConstraint(['actor_id'], ['user_account.id'], name=op.f('fk_audit_event_actor_id_user_account'), ondelete='SET NULL'),
+    sa.PrimaryKeyConstraint('id', name=op.f('pk_audit_event'))
+    )
+    with op.batch_alter_table('audit_event', schema=None) as batch_op:
+        batch_op.create_index('ix_audit_event_target', ['target_type', 'target_id', 'created_at'], unique=False)
+
+    op.create_table('notification',
+    sa.Column('id', sa.String(length=36), nullable=False),
+    sa.Column('user_id', sa.String(length=36), nullable=False),
+    sa.Column('scope_type', sa.String(length=16), nullable=False),
+    sa.Column('scope_id', sa.String(length=36), nullable=False),
+    sa.Column('event_type', sa.String(length=32), nullable=False),
+    sa.Column('title', sa.String(length=200), nullable=False),
+    sa.Column('body', sa.Text(), nullable=True),
+    sa.Column('link', sa.Text(), nullable=True),
+    sa.Column('payload', sa.JSON(), nullable=True),
+    sa.Column('channel', sa.String(length=16), nullable=False),
+    sa.Column('status', sa.String(length=16), nullable=False),
+    sa.Column('attempts', sa.Integer(), nullable=False),
+    sa.Column('sent_at', sa.DateTime(), nullable=True),
+    sa.Column('read_at', sa.DateTime(), nullable=True),
+    sa.Column('error', sa.Text(), nullable=True),
+    sa.Column('created_at', sa.DateTime(), nullable=False),
+    sa.Column('updated_at', sa.DateTime(), nullable=False),
+    sa.CheckConstraint("channel IN ('inapp','email','im')", name=op.f('ck_notification_notification_channel')),
+    sa.CheckConstraint("status IN ('pending','sent','failed','read')", name=op.f('ck_notification_notification_status')),
+    sa.ForeignKeyConstraint(['user_id'], ['user_account.id'], name=op.f('fk_notification_user_id_user_account'), ondelete='CASCADE'),
+    sa.PrimaryKeyConstraint('id', name=op.f('pk_notification'))
+    )
+    with op.batch_alter_table('notification', schema=None) as batch_op:
+        batch_op.create_index('ix_notification_user_status', ['user_id', 'status'], unique=False)
+
     op.create_table('project',
     sa.Column('id', sa.String(length=36), nullable=False),
     sa.Column('code', sa.String(length=32), nullable=False),
@@ -90,6 +130,22 @@ def upgrade() -> None:
     sa.ForeignKeyConstraint(['platform_id'], ['platform.id'], name=op.f('fk_project_platform_id_platform'), ondelete='SET NULL'),
     sa.PrimaryKeyConstraint('id', name=op.f('pk_project')),
     sa.UniqueConstraint('code', name=op.f('uq_project_code'))
+    )
+    op.create_table('reminder_rule',
+    sa.Column('id', sa.String(length=36), nullable=False),
+    sa.Column('scope_type', sa.String(length=16), nullable=False),
+    sa.Column('scope_id', sa.String(length=36), nullable=False),
+    sa.Column('rule_type', sa.String(length=16), nullable=False),
+    sa.Column('target_key', sa.String(length=64), nullable=False),
+    sa.Column('offset_days', sa.Integer(), nullable=False),
+    sa.Column('channel', sa.String(length=16), nullable=False),
+    sa.Column('enabled', sa.Boolean(), nullable=False),
+    sa.Column('created_by', sa.String(length=36), nullable=True),
+    sa.Column('created_at', sa.DateTime(), nullable=False),
+    sa.CheckConstraint("rule_type IN ('node_due','approval_pending','task_due')", name=op.f('ck_reminder_rule_reminder_rule_type')),
+    sa.ForeignKeyConstraint(['created_by'], ['user_account.id'], name=op.f('fk_reminder_rule_created_by_user_account'), ondelete='SET NULL'),
+    sa.PrimaryKeyConstraint('id', name=op.f('pk_reminder_rule')),
+    sa.UniqueConstraint('scope_type', 'scope_id', 'rule_type', 'target_key', 'offset_days', name='uq_reminder_rule')
     )
     op.create_table('revision',
     sa.Column('id', sa.String(length=36), nullable=False),
@@ -113,6 +169,24 @@ def upgrade() -> None:
     with op.batch_alter_table('revision', schema=None) as batch_op:
         batch_op.create_index('ix_revision_scope', ['scope_type', 'scope_id', 'rev_no'], unique=False)
         batch_op.create_index('uq_revision_one_draft', ['scope_type', 'scope_id'], unique=True, sqlite_where=sa.text("status IN ('draft','pending_review')"), postgresql_where=sa.text("status IN ('draft','pending_review')"))
+
+    op.create_table('scope_member',
+    sa.Column('id', sa.String(length=36), nullable=False),
+    sa.Column('scope_type', sa.String(length=16), nullable=False),
+    sa.Column('scope_id', sa.String(length=36), nullable=False),
+    sa.Column('user_id', sa.String(length=36), nullable=False),
+    sa.Column('role', sa.String(length=16), nullable=False),
+    sa.Column('domain_key', sa.String(length=64), nullable=False),
+    sa.Column('created_by', sa.String(length=36), nullable=True),
+    sa.Column('created_at', sa.DateTime(), nullable=False),
+    sa.CheckConstraint("role IN ('owner','editor','approver','viewer')", name=op.f('ck_scope_member_scope_member_role')),
+    sa.ForeignKeyConstraint(['created_by'], ['user_account.id'], name=op.f('fk_scope_member_created_by_user_account'), ondelete='SET NULL'),
+    sa.ForeignKeyConstraint(['user_id'], ['user_account.id'], name=op.f('fk_scope_member_user_id_user_account'), ondelete='CASCADE'),
+    sa.PrimaryKeyConstraint('id', name=op.f('pk_scope_member')),
+    sa.UniqueConstraint('scope_type', 'scope_id', 'user_id', 'role', 'domain_key', name='uq_scope_member')
+    )
+    with op.batch_alter_table('scope_member', schema=None) as batch_op:
+        batch_op.create_index('ix_scope_member_lookup', ['scope_type', 'scope_id', 'user_id'], unique=False)
 
     op.create_table('structure_module',
     sa.Column('id', sa.String(length=36), nullable=False),
@@ -152,6 +226,28 @@ def upgrade() -> None:
     )
     with op.batch_alter_table('structure_row', schema=None) as batch_op:
         batch_op.create_index('ix_structure_row_lookup', ['owner_key', 'module_key', 'section_key'], unique=False)
+
+    op.create_table('approval',
+    sa.Column('id', sa.String(length=36), nullable=False),
+    sa.Column('revision_id', sa.String(length=36), nullable=False),
+    sa.Column('submitted_by', sa.String(length=36), nullable=True),
+    sa.Column('submitted_at', sa.DateTime(), nullable=False),
+    sa.Column('reason', sa.Text(), nullable=True),
+    sa.Column('comment', sa.Text(), nullable=True),
+    sa.Column('status', sa.String(length=16), nullable=False),
+    sa.Column('decided_by', sa.String(length=36), nullable=True),
+    sa.Column('decided_at', sa.DateTime(), nullable=True),
+    sa.Column('decision_comment', sa.Text(), nullable=True),
+    sa.Column('created_at', sa.DateTime(), nullable=False),
+    sa.CheckConstraint("status IN ('pending','approved','rejected','cancelled')", name=op.f('ck_approval_approval_status')),
+    sa.ForeignKeyConstraint(['decided_by'], ['user_account.id'], name=op.f('fk_approval_decided_by_user_account'), ondelete='SET NULL'),
+    sa.ForeignKeyConstraint(['revision_id'], ['revision.id'], name=op.f('fk_approval_revision_id_revision'), ondelete='CASCADE'),
+    sa.ForeignKeyConstraint(['submitted_by'], ['user_account.id'], name=op.f('fk_approval_submitted_by_user_account'), ondelete='SET NULL'),
+    sa.PrimaryKeyConstraint('id', name=op.f('pk_approval'))
+    )
+    with op.batch_alter_table('approval', schema=None) as batch_op:
+        batch_op.create_index('ix_approval_revision', ['revision_id', 'status'], unique=False)
+        batch_op.create_index('ix_approval_status', ['status'], unique=False)
 
     op.create_table('attachment',
     sa.Column('id', sa.String(length=36), nullable=False),
@@ -350,6 +446,11 @@ def downgrade() -> None:
 
     op.drop_table('form_row')
     op.drop_table('attachment')
+    with op.batch_alter_table('approval', schema=None) as batch_op:
+        batch_op.drop_index('ix_approval_status')
+        batch_op.drop_index('ix_approval_revision')
+
+    op.drop_table('approval')
     with op.batch_alter_table('structure_row', schema=None) as batch_op:
         batch_op.drop_index('ix_structure_row_lookup')
 
@@ -358,12 +459,25 @@ def downgrade() -> None:
         batch_op.drop_index('ix_structure_module_lookup')
 
     op.drop_table('structure_module')
+    with op.batch_alter_table('scope_member', schema=None) as batch_op:
+        batch_op.drop_index('ix_scope_member_lookup')
+
+    op.drop_table('scope_member')
     with op.batch_alter_table('revision', schema=None) as batch_op:
         batch_op.drop_index('uq_revision_one_draft', sqlite_where=sa.text("status IN ('draft','pending_review')"), postgresql_where=sa.text("status IN ('draft','pending_review')"))
         batch_op.drop_index('ix_revision_scope')
 
     op.drop_table('revision')
+    op.drop_table('reminder_rule')
     op.drop_table('project')
+    with op.batch_alter_table('notification', schema=None) as batch_op:
+        batch_op.drop_index('ix_notification_user_status')
+
+    op.drop_table('notification')
+    with op.batch_alter_table('audit_event', schema=None) as batch_op:
+        batch_op.drop_index('ix_audit_event_target')
+
+    op.drop_table('audit_event')
     op.drop_table('vehicle_ref')
     op.drop_table('user_account')
     with op.batch_alter_table('structure_field', schema=None) as batch_op:

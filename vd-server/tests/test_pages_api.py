@@ -110,7 +110,8 @@ def test_structure_driven_module_page(client, demo):
 
     assert len(by_key["bushing"]["rows"]) >= 2
     stiffness = by_key["bushingStiffness"]
-    assert [f["field_key"] for f in stiffness["fields"]] == ["x", "y", "z", "tx", "ty", "tz"]
+    # 字段来自平台结构接口 fixture 的 columns 定义：X/Y/Z/TX/TY/TZ 方向列 + 达成确认
+    assert [f["field_key"] for f in stiffness["fields"]] == ["x", "y", "z", "tx", "ty", "tz", "confirm"]
     assert stiffness["fields"][0]["label"] == "X 向"
 
     # 去掉年份的展示名
@@ -123,7 +124,7 @@ def test_structure_driven_module_page(client, demo):
 
 def test_local_field_override_survives_resync(client, demo):
     """字段元数据以接口为基线、本地可覆盖补录：同步不能把本地改动冲掉。"""
-    from app.seed import platform_structure_payload
+    from app.seed import platform_fixture_payload
 
     platform = client.get("/api/v1/platforms").json()[0]
 
@@ -143,10 +144,10 @@ def test_local_field_override_survives_resync(client, demo):
     assert added.status_code == 201, added.text
     assert added.json()["source"] == "local"
 
-    # 再同步一次外部结构
+    # 再同步一次外部结构（用平台结构接口 fixture，35 个模块）
     resp = client.post(
         f"/api/v1/platforms/{platform['id']}/structure/sync",
-        json={"data": platform_structure_payload()},
+        json={"data": platform_fixture_payload("1")},
     )
     assert resp.status_code == 200, resp.text
     assert resp.json()["rows"] > 0
@@ -170,7 +171,7 @@ def test_bds_fill_writes_derived_metric(client, demo):
     assert row["values"]["target|project"]["value_form"] == "formula_gte"
 
 
-def test_target_definition_publish_blocks_writes(client, demo):
+def test_target_definition_publish_opens_new_draft(client, demo):
     sub = _sub(demo)
     body = _page(client, demo)
     rev_id = body["revision"]["id"]
@@ -178,10 +179,19 @@ def test_target_definition_publish_blocks_writes(client, demo):
     published = client.post(f"/api/v1/revisions/{rev_id}/publish", json={"reason": "目标定义首发"})
     assert published.status_code == 200, published.text
 
-    blocked = client.put(
+    # v2 语义：发布即归档并自动克隆下一版草稿；已发布版只读
+    cur = _page(client, demo, revision="current")
+    assert cur["revision"]["status"] == "draft"
+    assert cur["revision"]["rev_no"] == body["revision"]["rev_no"] + 1
+    hist = _page(client, demo, revision=rev_id)
+    assert hist["revision"]["status"] == "published"
+    assert hist["revision"]["is_editable"] is False
+
+    # 写操作落到新草稿，不影响已发布版
+    resp = client.put(
         f"/api/v1/sub-projects/{sub['id']}/pages/target-definition/cells", json={"items": []}
     )
-    assert blocked.status_code == 409
+    assert resp.status_code == 200, resp.text
 
 
 def test_target_draft_clones_values(client, demo):

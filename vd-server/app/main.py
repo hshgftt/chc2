@@ -6,11 +6,11 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api import meta, pages, platforms, projects, revisions, structure
+from app.api import access, meta, pages, platforms, projects, revisions, structure
 from app.config import settings
 from app.db import SessionLocal, engine
+from app.errors import AppError
 from app.models import Base
-from app.services.versioning import RevisionLocked, RevisionNotFound
 
 
 @asynccontextmanager
@@ -40,7 +40,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-for router in (meta.router, structure.router, projects.router, pages.router, platforms.router, revisions.router):
+for router in (meta.router, structure.router, projects.router, pages.router, platforms.router, revisions.router, access.router):
     app.include_router(router, prefix=settings.api_prefix)
 
 
@@ -49,14 +49,9 @@ async def _not_found(_request: Request, exc: LookupError):
     return JSONResponse(status_code=404, content={"detail": str(exc) or "资源不存在"})
 
 
-@app.exception_handler(RevisionNotFound)
-async def _rev_not_found(_request: Request, exc: RevisionNotFound):
-    return JSONResponse(status_code=404, content={"detail": str(exc)})
-
-
-@app.exception_handler(RevisionLocked)
-async def _rev_locked(_request: Request, exc: RevisionLocked):
-    return JSONResponse(status_code=409, content={"detail": str(exc)})
+@app.exception_handler(AppError)
+async def _app_error(_request: Request, exc: AppError):
+    return JSONResponse(status_code=exc.status_code, content=exc.to_payload())
 
 
 @app.get("/health")

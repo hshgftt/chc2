@@ -18,10 +18,18 @@ from app.schemas import (
     TuningPlanIn,
     VehicleParamPatch,
 )
+from app.services import authz
 from app.services import planning as ps
 from app.services import versioning as vs
 
 router = APIRouter(tags=["开发策划"])
+
+DOMAIN_PROJECT = "project.profile"
+DOMAIN_SUBPROJECT = "planning.sub_project"
+DOMAIN_VEHICLE = "planning.vehicle_param"
+DOMAIN_TUNING = C.DOMAIN_TUNING
+DOMAIN_CHECKLIST = C.DOMAIN_CHECKLIST
+DOMAIN_MILESTONE = C.DOMAIN_MILESTONE
 
 
 class ProjectCreateIn(BaseModel):
@@ -37,7 +45,7 @@ def create_project(
     session: Session = Depends(session_dep),
     actor: UserAccount = Depends(get_actor),
 ):
-    """建项目 + V1 草稿。
+    """建项目 + V1 草稿；创建人自动成为项目 owner。
 
     首发版不需要升版原因，草稿一进来就是可编辑态；发布动作才产生"版本"。
     """
@@ -48,6 +56,7 @@ def create_project(
     project = Project(id=new_id(), code=payload.code, name=payload.name, platform_id=payload.platform_id, owner_id=actor.id)
     session.add(project)
     session.flush()
+    authz.ensure_owner(session, C.SCOPE_PROJECT, project.id, actor.id)
 
     draft = Revision(
         id=new_id(),
@@ -78,6 +87,7 @@ def list_projects(session: Session = Depends(session_dep)):
     result = []
     for project in rows:
         draft = vs.get_draft(session, C.SCOPE_PROJECT, project.id)
+        working = vs.get_working(session, C.SCOPE_PROJECT, project.id)
         published = vs.latest_published(session, C.SCOPE_PROJECT, project.id)
         result.append(
             {
@@ -86,6 +96,7 @@ def list_projects(session: Session = Depends(session_dep)):
                 "name": project.name,
                 "platform_id": project.platform_id,
                 "draft_rev_no": draft.rev_no if draft else None,
+                "pending_rev_no": working.rev_no if working and working.status == C.REV_PENDING_REVIEW else None,
                 "published_rev_no": published.rev_no if published else None,
             }
         )
@@ -98,7 +109,10 @@ def get_planning(
     revision: str | None = Query(default="current", description="current / latest / draft / 版本 id"),
     session: Session = Depends(session_dep),
 ):
-    return ps.get_planning_view(session, project_id, revision)
+    view = ps.get_planning_view(session, project_id, revision)
+    # 首次访问可能自动补草稿（ensure_draft），读接口同样要落库
+    session.commit()
+    return view
 
 
 @router.patch("/projects/{project_id}/planning", response_model=PlanningView)
@@ -108,7 +122,7 @@ def patch_planning(
     session: Session = Depends(session_dep),
     actor: UserAccount = Depends(get_actor),
 ):
-    draft = vs.require_draft(session, C.SCOPE_PROJECT, project_id)
+    draft = _require_project_draft(session, project_id, actor, DOMAIN_PROJECT)
     data = payload.model_dump(exclude_unset=True)
     directions = data.pop("perf_improve_directions", None)
     ps.upsert_profile(session, draft.id, project_id, data, directions)
@@ -123,10 +137,8 @@ def add_sub_project(
     session: Session = Depends(session_dep),
     actor: UserAccount = Depends(get_actor),
 ):
-    draft = vs.require_draft(session, C.SCOPE_PROJECT, project_id)
+    draft = _require_project_draft(session, project_id, actor, DOMAIN_SUBPROJECT)
     project = session.get(Project, project_id)
-    if project is None:
-        raise HTTPException(status_code=404, detail="项目不存在")
     sub = ps.add_sub_project(session, project, draft.id, payload.name, payload.seq)
     session.commit()
     return {"sub_project_id": sub.id}
@@ -140,7 +152,7 @@ def update_sub_project(
     session: Session = Depends(session_dep),
     actor: UserAccount = Depends(get_actor),
 ):
-    draft = vs.require_draft(session, C.SCOPE_PROJECT, project_id)
+    draft = _require_project_draft(session, project_id, actor, DOMAIN_SUBPROJECT)
     sub = session.get(SubProject, sub_project_id)
     if sub is None or sub.project_id != project_id:
         raise HTTPException(status_code=404, detail="子项目不存在")
@@ -164,7 +176,7 @@ def put_vehicle_param(
     session: Session = Depends(session_dep),
     actor: UserAccount = Depends(get_actor),
 ):
-    draft = vs.require_draft(session, C.SCOPE_PROJECT, project_id)
+    draft = _require_project_draft(session, project_id, actor, DOMAIN_VEHICLE)
     ps.upsert_vehicle_param(session, draft.id, sub_project_id, payload.model_dump(exclude_unset=True))
     session.commit()
     return ps.get_planning_view(session, project_id, "draft")
@@ -181,7 +193,7 @@ def create_tuning_plan(
 ):
     if payload.domain not in C.TUNING_DOMAIN_LABELS:
         raise HTTPException(status_code=400, detail="未知调校领域")
-    draft = vs.require_draft(session, C.SCOPE_PROJECT, project_id)
+    draft = _require_project_draft(session, project_id, actor, DOMAIN_TUNING)
     plan_id = ps.add_tuning_plan(session, draft.id, sub_project_id, payload)
     session.commit()
     return {"tuning_plan_id": plan_id}
@@ -195,7 +207,7 @@ def patch_tuning_plan(
     session: Session = Depends(session_dep),
     actor: UserAccount = Depends(get_actor),
 ):
-    draft = vs.require_draft(session, C.SCOPE_PROJECT, project_id)
+    draft = _require_project_draft(session, project_id, actor, DOMAIN_TUNING)
     try:
         ps.update_tuning_plan(session, draft.id, plan_id, payload)
     except LookupError as exc:
@@ -211,7 +223,7 @@ def delete_tuning_plan(
     session: Session = Depends(session_dep),
     actor: UserAccount = Depends(get_actor),
 ):
-    draft = vs.require_draft(session, C.SCOPE_PROJECT, project_id)
+    draft = _require_project_draft(session, project_id, actor, DOMAIN_TUNING)
     try:
         ps.delete_tuning_plan(session, draft.id, plan_id)
     except LookupError as exc:
@@ -226,7 +238,7 @@ class ChecklistItemPatch(BaseModel):
     note: str | None = None
 
 
-def _require_checklist_draft(session: Session, checklist_id: str):
+def _require_checklist_draft(session: Session, checklist_id: str, actor: UserAccount):
     row = ps.find_checklist_row(session, checklist_id)
     if row is None:
         raise HTTPException(status_code=404, detail="清单不存在")
@@ -234,7 +246,7 @@ def _require_checklist_draft(session: Session, checklist_id: str):
         project_id = ps.checklist_project_id(session, row)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    vs.require_draft(session, C.SCOPE_PROJECT, project_id)
+    _require_project_draft(session, project_id, actor, DOMAIN_CHECKLIST)
     return row
 
 
@@ -246,7 +258,7 @@ def put_checklist_item(
     session: Session = Depends(session_dep),
     actor: UserAccount = Depends(get_actor),
 ):
-    _require_checklist_draft(session, checklist_id)
+    _require_checklist_draft(session, checklist_id, actor)
     if payload.state is not None and payload.state not in C.CHECK_STATES:
         raise HTTPException(status_code=400, detail="state 取值非法")
     state = ps.update_checklist_item(
@@ -268,7 +280,7 @@ def assume_same(
     session: Session = Depends(session_dep),
     actor: UserAccount = Depends(get_actor),
 ):
-    _require_checklist_draft(session, checklist_id)
+    _require_checklist_draft(session, checklist_id, actor)
     ps.assume_same(session, checklist_id, payload.item_codes, payload.source_sub_project_id)
     session.commit()
     return {"checklist_id": checklist_id, "updated": len(payload.item_codes)}
@@ -289,7 +301,7 @@ def put_milestone(
     session: Session = Depends(session_dep),
     actor: UserAccount = Depends(get_actor),
 ):
-    draft = vs.require_draft(session, C.SCOPE_PROJECT, project_id)
+    draft = _require_project_draft(session, project_id, actor, DOMAIN_MILESTONE)
     if payload.state is not None and payload.state not in {"date", "same", "na"}:
         raise HTTPException(status_code=400, detail="state 取值非法")
     state = ps.update_milestone(
@@ -303,3 +315,11 @@ def put_milestone(
     )
     session.commit()
     return {"node_code": node_code, "state": state}
+
+
+def _require_project_draft(session: Session, project_id: str, actor: UserAccount, domain: str) -> Revision:
+    project = session.get(Project, project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="项目不存在")
+    authz.require_edit(session, actor, C.SCOPE_PROJECT, project_id, [domain])
+    return vs.require_draft(session, C.SCOPE_PROJECT, project_id, "current")

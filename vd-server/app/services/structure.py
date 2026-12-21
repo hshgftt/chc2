@@ -34,67 +34,123 @@ def sync_platform_structure(session: Session, platform_id: str, data: dict) -> d
 
     rows_written = 0
     module_index = 0
+    seen_rows: dict[tuple[str, str, str], StructureRow] = {}
     for module_key, module in modules.items():
         module_index += 1
+        rows = module.get("rows") or []
+        catalog_fields = _catalog_fields(data, module_key)
+        column_fields = _column_fields(module)
+        if catalog_fields:
+            field_defs = [(k, label, unit, "number") for k, label, unit in catalog_fields]
+            columns = [{"key": k, "label": label, "unit": unit} for k, label, unit in catalog_fields]
+        elif column_fields:
+            field_defs = column_fields
+            columns = [{"key": k, "label": label, "unit": unit} for k, label, unit, _vt in column_fields]
+        else:
+            field_defs = [
+                (k, label, unit, "number") for k, label, unit in derive_field_keys(module_key, rows[0] if rows else {})
+            ]
+            columns = [{"key": k, "label": label, "unit": unit} for k, label, unit, _vt in field_defs]
+        if module.get("columns") is not None:
+            columns = module["columns"]
+
         upsert_module(
             session,
             owner_key=platform_id,
             platform_id=platform_id,
             module_key=module_key,
-            module_name=MODULE_LABELS.get(module_key, module_key),
-            columns=[
-                {"key": key, "label": label, "unit": unit}
-                for key, label, unit in _catalog_fields(data, module_key)
-            ],
-            section_fields=list(MODULE_ROW_FIELDS.get(module_key, [])),
+            module_name=module.get("moduleName") or MODULE_LABELS.get(module_key, module_key),
+            columns=columns,
+            section_fields=list(module.get("sectionFields") or MODULE_ROW_FIELDS.get(module_key, [])),
+            group_keys=list(module.get("groupKeys") or []),
+            meta={"rowCount": len(rows), "hasColumns": bool(module.get("columns"))},
             sort_no=module_index,
         )
 
         row_fields = MODULE_ROW_FIELDS.get(module_key)
-        for row in module.get("rows") or []:
-            if not isinstance(row, dict):
+        raw_rows = [dict(r) for r in rows if isinstance(r, dict)]
+        # 行显示名去重：同一模块里名字撞车（如前后悬架各有一个「副车架前衬套」）时，
+        # 自动补一个能区分的结构字段（buschingCode / 方案名…），保证页面行名唯一。
+        base_names: dict[str, list[int]] = {}
+        row_meta: list[tuple[dict, list[str], str, str]] = []
+        for idx, raw in enumerate(raw_rows):
+            fields = row_fields or sorted(raw.keys())
+            rk = "|".join(str(raw.get(f, "")) for f in fields)
+            base = row_name(module_key, raw, rk)
+            base_names.setdefault(base, []).append(idx)
+            row_meta.append((raw, fields, rk, base))
+        for _base, idxs in base_names.items():
+            if len(idxs) <= 1:
                 continue
-            fields = row_fields or sorted(row.keys())
-            row_key = "|".join(str(row.get(f, "")) for f in fields)
+            used: set[str] = set()
+            for i in idxs:
+                raw, fields, rk, base = row_meta[i]
+                extras = [str(raw.get(f)) for f in fields if raw.get(f) not in (None, "") and str(raw.get(f)) not in base]
+                suffix = extras[0] if extras else rk
+                name = f"{base} · {suffix}"
+                if name in used:
+                    name = f"{base} · {rk}"
+                used.add(name)
+                row_meta[i] = (raw, fields, rk, name)
+
+        for raw, fields, row_key, display_name in row_meta:
+            row = raw
             section_key = str(row.get("section") or row.get("category") or "")
-            existing = session.execute(
-                select(StructureRow).where(
-                    StructureRow.owner_key == platform_id,
-                    StructureRow.module_key == module_key,
-                    StructureRow.section_key == section_key,
-                    StructureRow.row_key == row_key,
-                )
-            ).scalar_one_or_none()
-            attrs = dict(row)
-            attrs.setdefault("_name", row_name(module_key, row, row_key))
+            row_ident = (module_key, section_key, row_key)
+            existing = seen_rows.get(row_ident)
             if existing is None:
-                session.add(
-                    StructureRow(
-                        id=new_id(),
-                        owner_key=platform_id,
-                        catalog_source=C.CATALOG_PLATFORM,
-                        platform_id=platform_id,
-                        module_key=module_key,
-                        section_key=section_key,
-                        row_key=row_key,
-                        attrs=attrs,
-                        catalog_version=schema_version,
-                        sort_no=rows_written,
+                existing = session.execute(
+                    select(StructureRow).where(
+                        StructureRow.owner_key == platform_id,
+                        StructureRow.module_key == module_key,
+                        StructureRow.section_key == section_key,
+                        StructureRow.row_key == row_key,
                     )
+                ).scalar_one_or_none()
+            attrs = dict(row)
+            attrs["_name"] = display_name
+            if existing is None:
+                existing = StructureRow(
+                    id=new_id(),
+                    owner_key=platform_id,
+                    catalog_source=C.CATALOG_PLATFORM,
+                    platform_id=platform_id,
+                    module_key=module_key,
+                    section_key=section_key,
+                    row_key=row_key,
+                    attrs=attrs,
+                    catalog_version=schema_version,
+                    sort_no=rows_written,
                 )
+                session.add(existing)
             else:
                 existing.attrs = attrs
                 existing.catalog_version = schema_version
                 existing.is_active = True
+            seen_rows[row_ident] = existing
             rows_written += 1
 
-        # 字段：优先用 moduleCatalog，没有就从行数据反推
-        for field_key, label, unit in _catalog_fields(data, module_key):
-            _upsert_field(session, platform_id, module_key, field_key, label or field_key, unit)
-        for row in module.get("rows") or []:
+        # 字段：优先用 moduleCatalog，其次用模块 columns 的列定义，最后从行数据反推
+        for field_key, label, unit, value_type in field_defs:
+            _upsert_field(session, platform_id, module_key, field_key, label or field_key, unit, value_type=value_type)
+        for row in rows:
             if isinstance(row, dict):
                 for field_key, label, unit in derive_field_keys(module_key, row):
                     _upsert_field(session, platform_id, module_key, field_key, label or field_key, unit)
+
+    # v2：本次接口没有下发的旧行停用（is_active=False），保留数据但不参与展示；
+    # 本地补录字段（source=local）不受影响。
+    seen_ids = {r.id for r in seen_rows.values()}
+    persisted = session.execute(
+        select(StructureRow).where(
+            StructureRow.owner_key == platform_id,
+            StructureRow.catalog_source == C.CATALOG_PLATFORM,
+            StructureRow.is_active.is_(True),
+        )
+    ).scalars()
+    for row in persisted:
+        if row.id not in seen_ids:
+            row.is_active = False
 
     session.flush()
     return {
@@ -142,6 +198,48 @@ def upsert_module(
         module.meta = meta
     module.sort_no = sort_no
     return module
+
+
+_DIRECTION_KEYS = {"x", "y", "z", "tx", "ty", "tz"}
+
+
+def _column_fields(module: dict) -> list[tuple[str, str, str | None, str]]:
+    """模块 columns 里声明的可填列（接口 v2.0：bushingStiffness / bushingParam / 液压衬套等）。
+
+    只认带 key 的列对象；kc 这类「列 = 悬架方案标签」的 dict-of-strings 不算字段定义。
+    方向列 X/Y/Z/TX/TY/TZ 统一小写字段名，显示名补成「X 向」。
+    """
+    cols = module.get("columns")
+    items: list[dict] = []
+    if isinstance(cols, dict):
+        for val in cols.values():
+            if isinstance(val, list):
+                items.extend(v for v in val if isinstance(v, dict))
+    elif isinstance(cols, list):
+        items = [c for c in cols if isinstance(c, dict)]
+
+    result: list[tuple[str, str, str | None, str]] = []
+    seen: set[str] = set()
+    for item in items:
+        raw_key = item.get("key") or item.get("fieldKey")
+        if not raw_key:
+            continue
+        key = str(raw_key).strip()
+        lower = key.lower()
+        if lower in _DIRECTION_KEYS and key == key.upper():
+            key = lower
+        if key in seen:
+            continue
+        seen.add(key)
+        label = item.get("label") or key
+        if key in _DIRECTION_KEYS and str(label).upper() == key.upper():
+            label = f"{key.upper()} 向"
+        if key in _DIRECTION_KEYS:
+            value_type = "number"
+        else:
+            value_type = "text" if str(item.get("input") or "").lower() in ("select", "text", "textarea") else "number"
+        result.append((key, str(label), item.get("unit"), value_type))
+    return result
 
 
 def _pick_detail(data: dict, platform: Platform) -> dict | None:
@@ -292,31 +390,50 @@ def update_field_override(
     is_active: bool | None = None,
     owner_key: str | None = None,
 ) -> StructureField:
-    """改显示名/单位/方向/启停。改了就算本地覆盖，后续同步不覆盖它。"""
-    stmt = select(StructureField).where(
-        StructureField.module_key == module_key, StructureField.field_key == field_key
-    )
+    """改显示名/单位/方向/启停。改了就算本地覆盖，后续同步不覆盖它。
+
+    owner_key 为空时，同一字段在所有 owner（各平台）上的行一起覆盖，保证口径一致。
+    """
+    stmt = select(StructureField).where(StructureField.module_key == module_key, StructureField.field_key == field_key)
     if owner_key is not None:
         stmt = stmt.where(StructureField.owner_key == owner_key)
-    field = session.execute(stmt.limit(1)).scalar_one_or_none()
-    if field is None:
+    fields = list(session.execute(stmt).scalars())
+    if not fields:
         raise LookupError("字段不存在")
-    if label is not None:
-        field.label_override = label
-    if unit is not None:
-        field.unit_override = unit
-    if direction is not None:
-        field.direction = direction
-    if is_active is not None:
-        field.is_active = is_active
-    return field
+    for field in fields:
+        if label is not None:
+            field.label_override = label
+        if unit is not None:
+            field.unit_override = unit
+        if direction is not None:
+            field.direction = direction
+        if is_active is not None:
+            field.is_active = is_active
+    return fields[0]
 
 
 def list_fields(session: Session, module_key: str, owner_key: str | None = None) -> list[StructureField]:
     stmt = select(StructureField).where(StructureField.module_key == module_key)
     if owner_key is not None:
         stmt = stmt.where(StructureField.owner_key == owner_key)
-    return list(session.execute(stmt.order_by(StructureField.sort_no, StructureField.id)).scalars())
+    rows = list(session.execute(stmt.order_by(StructureField.sort_no, StructureField.id)).scalars())
+    if owner_key is not None:
+        return rows
+    # 不带 owner 时按 field_key 归并（同一字段在各平台各有一份元数据）：有本地覆盖的优先
+    merged: dict[str, StructureField] = {}
+    for row in rows:
+        cur = merged.get(row.field_key)
+        if cur is None:
+            merged[row.field_key] = row
+            continue
+        if cur.label_override is None and row.label_override is not None:
+            cur.label_override = row.label_override
+            cur.auto_label = row.auto_label
+        if cur.unit_override is None and row.unit_override is not None:
+            cur.unit_override = row.unit_override
+            cur.auto_unit = row.auto_unit
+        cur.direction = cur.direction or row.direction
+    return list(merged.values())
 
 
 def module_label(module_key: str) -> str:

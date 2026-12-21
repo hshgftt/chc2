@@ -5,8 +5,10 @@
 
 from __future__ import annotations
 
+import json
 from datetime import date
 from decimal import Decimal
+from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -25,10 +27,38 @@ from app.models import (
 )
 from app.schemas import CellIn, FormValueIn, SourceIn, TuningPlanDetailOut, TuningPlanIn
 from app.seed_metrics import CATALOG_VERSION, METRICS
+from app.services import authz
+from app.services import notify as notify_svc
 from app.services import pageview as pv
 from app.services import planning as ps
 from app.services import structure as st
 from app.services import versioning as vs
+
+FIXTURE_PATH = Path(__file__).resolve().parent / "seed_data" / "platform_fixture.json"
+
+
+def platform_fixture_payload(detail_id: str | None = None) -> dict:
+    """平台表格结构接口的完整 fixture（35 个模块，对齐《平台表格结构接口说明 v2.0》）。
+
+    detail_id 指定时只保留该平台的 detail（供没有外部 platformId 的本地平台复用）。
+    """
+    with FIXTURE_PATH.open(encoding="utf-8") as fh:
+        raw = json.load(fh)
+    data = raw.get("data") if isinstance(raw, dict) and "data" in raw else raw
+    details = data.get("platformDetails") or {}
+    if detail_id is not None:
+        picked = details.get(str(detail_id))
+        if picked is None:
+            picked = next(iter(details.values())) if details else None
+        details = {str(detail_id): picked} if picked is not None else {}
+    return {
+        "schemaVersion": data.get("schemaVersion") or "2.0",
+        "generatedAt": data.get("generatedAt"),
+        "moduleCatalog": data.get("moduleCatalog") or [],
+        "platformCount": len(details),
+        "platformList": data.get("platformList") or [],
+        "platformDetails": details,
+    }
 
 PLATFORMS = [
     ("FEA", "FEA", "纯电", False, 1),
@@ -93,12 +123,53 @@ def seed_all(session: Session) -> None:
     session.flush()
 
     _seed_system_catalog(session)
-    st.sync_platform_structure(session, platforms["FEA"].id, platform_structure_payload())
+    # 平台结构来自接口 fixture（35 个模块）：FEA→detail 1，R0→detail 2，R1 复用 detail 1
+    st.sync_platform_structure(session, platforms["FEA"].id, platform_fixture_payload("1"))
+    st.sync_platform_structure(session, platforms["R0"].id, platform_fixture_payload("2"))
+    st.sync_platform_structure(session, platforms["R1"].id, platform_fixture_payload("1"))
     session.flush()
 
     _seed_demo_project(session, platforms["FEA"])
     _seed_platform_dev(session, platforms["FEA"])
+    _seed_members_and_reminders(session, platforms, actor=_user(session, "10000"))
     session.commit()
+
+
+def _user(session: Session, employee_no: str) -> UserAccount | None:
+    return session.execute(
+        select(UserAccount).where(UserAccount.employee_no == employee_no)
+    ).scalar_one_or_none()
+
+
+def _seed_members_and_reminders(session: Session, platforms: dict[str, Platform], actor: UserAccount | None) -> None:
+    """演示授权：管理员=owner，刘博(10086)=编辑，平台主管(10087)=审批人。
+
+    授权挂在平台与项目两条 scope 上；子项目版本轨沿作用域链继承项目的授权。
+    """
+    admin = actor or _user(session, "10000")
+    editor = _user(session, "10086")
+    approver = _user(session, "10087")
+    project = session.execute(select(Project).where(Project.code == "VD-PJ-001")).scalar_one_or_none()
+    if project is not None:
+        authz.ensure_owner(session, C.SCOPE_PROJECT, project.id, admin.id)
+        if editor is not None:
+            authz.assign_member(session, admin, C.SCOPE_PROJECT, project.id, editor.id, authz.ROLE_EDITOR, "")
+        if approver is not None:
+            authz.assign_member(session, admin, C.SCOPE_PROJECT, project.id, approver.id, authz.ROLE_APPROVER, "")
+    for platform in platforms.values():
+        authz.ensure_owner(session, C.SCOPE_PLATFORM, platform.id, admin.id)
+        if editor is not None:
+            authz.assign_member(session, admin, C.SCOPE_PLATFORM, platform.id, editor.id, authz.ROLE_EDITOR, "")
+        if approver is not None:
+            authz.assign_member(session, admin, C.SCOPE_PLATFORM, platform.id, approver.id, authz.ROLE_APPROVER, "")
+    # 默认提醒规则：项目节点提前 30 天、平台节点提前 14 天、审批待办超 2 天
+    if project is not None:
+        notify_svc.create_reminder(session, admin, scope_type=C.SCOPE_PROJECT, scope_id=project.id, rule_type="node_due", offset_days=30)
+        notify_svc.create_reminder(session, admin, scope_type=C.SCOPE_PROJECT, scope_id=project.id, rule_type="approval_pending", offset_days=2)
+    fea = platforms.get("FEA")
+    if fea is not None:
+        notify_svc.create_reminder(session, admin, scope_type=C.SCOPE_PLATFORM, scope_id=fea.id, rule_type="node_due", offset_days=14)
+    session.flush()
 
 
 # ------------------------------------------------------------------ 体系常量（行固定，不随平台变）
@@ -383,12 +454,15 @@ def _seed_demo_project(session: Session, platform: Platform) -> None:
             ).scalars()
         )
 
+    damper_types = st.derive_damper_types(session, platform.id)
     damper_rows_db = {((r.attrs or {}).get("damperType")): r for r in part_rows("damper")}
     spring_rows_db = {((r.attrs or {}).get("springType")): r for r in part_rows("spring")}
     tire_rows_db = {((r.attrs or {}).get("position")): r for r in part_rows("tire")}
+    top_damper = damper_types[-1] if damper_types else None
+    second_damper = damper_types[1] if len(damper_types) > 1 else (damper_types[0] if damper_types else None)
     pick = {
-        subs[0].id: ("主动减振器", damper_rows_db),
-        subs[1].id: ("被动减振器", damper_rows_db),
+        subs[0].id: (top_damper, damper_rows_db),
+        subs[1].id: (second_damper, damper_rows_db),
     }
     for sub in subs:
         damper_name, damper_map = pick[sub.id]
@@ -415,7 +489,7 @@ def _seed_demo_project(session: Session, platform: Platform) -> None:
             result_kind="new",
             logic_note="平台首款车型，阀系全新开发。",
             detail=TuningPlanDetailOut(
-                damper_type="主动减振器", valve_type="双阀", valve_version="V1.0", supplier="BYD"
+                damper_type=top_damper or "普通减振器", valve_type="双阀", valve_version="V1.0", supplier="BYD"
             ),
         ),
     )

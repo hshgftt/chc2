@@ -313,6 +313,10 @@ class CellOut(BaseModel):
     num_min: float | None = None
     num_max: float | None = None
     text_value: str | None = None
+    # 乐观锁：写回时原样带回 version，服务端校验冲突返回 409 STALE_VERSION
+    version: int = 1
+    updated_by: str | None = None
+    updated_at: datetime | None = None
 
 
 class RowOut(BaseModel):
@@ -363,10 +367,12 @@ class FormValueIn(BaseModel):
     section_key: str = ""
     field_key: str
     value_text: str | None = None
+    version: int | None = None
 
 
 class FormBatchIn(BaseModel):
     items: list[FormValueIn]
+    force: bool = False
 
 
 class CellIn(BaseModel):
@@ -377,10 +383,12 @@ class CellIn(BaseModel):
     num_min: float | None = None
     num_max: float | None = None
     text_value: str | None = None
+    version: int | None = None
 
 
 class CellBatchIn(BaseModel):
     items: list[CellIn]
+    force: bool = False
 
 
 class SourceIn(BaseModel):
@@ -397,3 +405,48 @@ class NoteIn(BaseModel):
     row_id: str | None = None
     content: str | None = None
     attachment_id: str | None = None
+
+
+# ------------------------------------------------------------------ 二期：审批 / 权限 / 提醒 / 通知
+class SubmitIn(BaseModel):
+    reason: str | None = None
+    comment: str | None = None
+
+
+class DecisionIn(BaseModel):
+    comment: str | None = None
+
+
+class RestoreIn(BaseModel):
+    from_revision_id: str
+
+
+class MemberIn(BaseModel):
+    scope_type: str
+    scope_id: str
+    user_id: str
+    role: str
+    domain_key: str = ""
+
+
+class ReminderIn(BaseModel):
+    scope_type: str
+    scope_id: str
+    rule_type: str = "node_due"
+    target_key: str = ""
+    offset_days: int = 0
+    channel: str = "inapp"
+    enabled: bool = True
+
+
+class ReminderPatch(BaseModel):
+    rule_type: str | None = None
+    target_key: str | None = None
+    offset_days: int | None = None
+    channel: str | None = None
+    enabled: bool | None = None
+
+
+class RevisionsOut(BaseModel):
+    revision: RevisionOut
+    next_draft: RevisionOut | None = None

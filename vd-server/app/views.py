@@ -466,6 +466,18 @@ def get_view(page_key: str) -> dict:
     return VIEWS[page_key]
 
 
+def scope_domains(scope_type: str) -> list[str]:
+    """某类作用域下所有页面声明的业务域（用于「按作用域」授权的鉴权口径）。"""
+    domains: list[str] = []
+    for view in VIEWS.values():
+        if view.get("scope") != scope_type:
+            continue
+        for domain in view.get("domains") or []:
+            if domain not in domains:
+                domains.append(domain)
+    return domains
+
+
 def form_key_for(page_key: str, section_key: str | None) -> str:
     """把前端按 (page_key, section_key) 提交的表单翻译成值层逻辑域 form_key。"""
     section = section_key or ""

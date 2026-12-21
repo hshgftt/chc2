@@ -1,4 +1,7 @@
+from app.models.access import Approval, ScopeMember
+from app.models.audit import AuditEvent
 from app.models.base import Base, TimestampMixin, new_id, utcnow
+from app.models.notify import Notification, ReminderRule
 from app.models.project import Attachment, Project, SubProject
 from app.models.refdata import Platform, UserAccount, VehicleRef
 from app.models.structure import StructureField, StructureModule, StructureRow
@@ -39,4 +42,10 @@ __all__ = [
     "VehicleSource",
     "VehiclePartChoice",
     "Note",
+    # 二期：权限审批 / 提醒通知 / 审计
+    "ScopeMember",
+    "Approval",
+    "ReminderRule",
+    "Notification",
+    "AuditEvent",
 ]

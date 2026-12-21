@@ -27,16 +27,30 @@ def test_publish_requires_reason_from_v2(client, demo):
 
 
 def test_published_version_is_immutable(client, demo):
-    """发布后写接口必须 409，而且不会偷偷改归档数据。"""
+    """发布后自动开新草稿：写操作进入新草稿，归档版只读、不被修改。"""
+    import pytest
+
+    from app.db import SessionLocal
+    from app.services import versioning as vs
+
     project_id = demo["project"]["id"]
     published = client.get(f"/api/v1/projects/{project_id}/planning?revision=latest").json()
     before = published["profile"]["driving_style"]
+    pub_rev_no = published["revision"]["rev_no"]
+    pub_rev_id = published["revision"]["id"]
 
     resp = client.patch(f"/api/v1/projects/{project_id}/planning", json={"driving_style": "试图修改归档"})
-    assert resp.status_code == 409
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["revision"]["status"] == "draft"
+    assert resp.json()["revision"]["rev_no"] == pub_rev_no + 1
 
     after = client.get(f"/api/v1/projects/{project_id}/planning?revision=latest").json()
     assert after["profile"]["driving_style"] == before
+
+    # 服务层：显式指定已发布版本 id 做写校验 → RevisionLocked(409)
+    with SessionLocal() as session:
+        with pytest.raises(vs.RevisionLocked):
+            vs.require_draft(session, "project", project_id, pub_rev_id)
 
 
 def test_new_draft_clones_published_content(client, demo):
