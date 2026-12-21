@@ -47,6 +47,27 @@ npm run dev -- --port 5180 --strictPort
 路由：`/dashboard`、`/platform/:platformId/:pageKey`、`/p/:projectId/planning`、
 `/s/:subId/target`、`/s/:subId/modules`、`/projects`。
 
+## 状态管理（Pinia）
+
+全局与页面状态统一放 `src/stores/`，组件只读 store、不互相传状态；Vue Devtools 里能直接看每个 store。
+
+| store | 管什么 | 谁在用 |
+| --- | --- | --- |
+| `auth` | 假登录用户（`X-User-Id`，`localStorage['vd.userId']`） | `api/client.ts`（请求头）、`App.vue` 顶栏 |
+| `toast` | 全局轻提示队列 | `useToast()` 兼容入口、`App.vue` |
+| `meta` | 主数据 / 字典缓存：品牌、平台、竞品车型、体系常量 `catalog`、各平台悬架方案、项目版本列表；并发请求去重 | 开发策划、目标定义、平台页、`RevisionBar`、项目列表 |
+| `nav` | 左侧目录树（平台 / 项目 / 子项目懒加载）+ 面包屑名字缓存，`PLATFORM_PAGES` 常量 | `NavTree`、`App.vue` 面包屑、各页登记名字 |
+| `pageView` | 页面装配结果状态机，按 `kind:scopeId:pageKey` 分槽：`data` / `revisions` / `pending` 格子 / `loading` / `saving` / `error`，切版本、升版、引用钉住、保存 cells/form/sources/notes、BDS | `composables/usePageView.ts` 把它包成 `PageContext` 门面给所有面板组件 |
+| `planning` | 开发策划页：`view`、版本列表、`profile/directions/params/subForm` 编辑草稿、调校策划 / 清单 / 里程碑写入、发布与开草稿 | `PlanningView.vue` |
+| `dashboard` | 车型看板行数据 | `DashboardView.vue` |
+
+约定：
+
+- store 里放「数据 + 异步动作」；纯展示配置（`PARAM_GROUPS`、`DETAIL_FIELDS`、列标题映射）留在组件。
+- `usePageView(scope, pageKey)` 是组件门面：状态和动作都在 `pageView` store 的槽位里（切页回来不丢、防抖保存定时器不随组件卸载中断），组件拿到的还是原来的 `PageContext` 形状。
+- 保存策略仍是「本地 pending → 450ms 防抖批量 PUT → 用后端回传 payload 覆盖本地」，不在前端重算判定。
+- 主数据（catalog / brands / platforms / vehicles / schemes / projectRevisions）在 `meta` store 里按需加载一次全站复用；项目发布 / 开草稿后调用 `invalidateProjectRevisions` 让目标定义页的引用下拉重新取。
+
 ## 后端 payload 怎么落到组件
 
 `GET /api/v1/platforms/{pid}/pages/{page_key}` 与
@@ -90,7 +111,7 @@ PageView {
 | 看历史版 | 页头下拉选 `V3 · 已发布` | 走 `?revision=<id>`，后端返回同一份 payload 且 `revision.is_editable=false`；页面打「历史版 · 只读」徽标 + 只读提示（含该版升版原因），保存/升版按钮禁用 |
 | 停靠版本 | 刷新还停在看过的那一版 | `localStorage['vd.stopRev:<pathname>']` 记住本页停靠版本；版本不存在时自动回退当前版并清 key |
 | 升版 | 点「升版」→ 填原因 → 确认 | 先 `POST /revisions/{id}/publish`，再 `POST /revisions/{id}/draft`：上一版归档、下一版草稿就绪，页面自动回到可编辑的草稿；第 2 版起原因必填 |
-| 引用开发策划 | 目标定义页页头下拉 | 默认「跟随最新已发布（活表）」，可钉到某个已发布项目版；钉住后本页仍可编辑/保存/升版，只提交本页字段。历史版视图下该下拉禁用（钉的是草稿） |
+| 引用开发策划 | 目标定义页页头下拉 | 默认「跟随最新已发布（活表）」，可钉到某个已发布项目版；钉住后本页仍可编辑/保存/升版，只提交本页字段。历史版视图下该下拉禁用（钉的是草稿）。上游开发策划发了新版时，页头出现「有新版本 Vn / 开发策划已更新 Vn」提示和「采用 Vn」按钮（一键钉到最新已发布版） |
 | 全部已归档 | 历史版且没有任何草稿 | 显示「开启新版本」按钮，从上一版克隆出新草稿，避免"看得见改不了"卡死 |
 
 只读版不强依赖逐个控件的 `disabled`：开发策划页整块内容包在 `<fieldset :disabled>` 里，
@@ -98,7 +119,7 @@ PageView {
 
 ## 已知边界
 
-- 假登录：请求头 `X-User-Id` 取 `localStorage['vd.userId']`，默认 10000，没有鉴权拦截。
+- 假登录：`api/client.ts` 从 Pinia `auth` store 取用户 id 放进请求头 `X-User-Id`（初始 10000），没有鉴权拦截。
 - 未做：数据对比页、平台设置、文档导出、虚拟调校/实车验证具体内容（需求文档里也是待澄清）。
 - 平台结构接口目前用种子样例（`vd-server/app/seed.py` 里的 `_sample_interface`），
   真接口接入后只需替换同步入口，表结构与前端都不动。

@@ -3,8 +3,8 @@ import { computed, onMounted, ref } from 'vue'
 import type { PageContext } from '@/composables/usePageView'
 import { useToast } from '@/composables/useToast'
 import { ApiError } from '@/api/client'
-import { api } from '@/api/client'
 import type { Revision } from '@/api/types'
+import { useMetaStore } from '@/stores/meta'
 
 const props = defineProps<{
   ctx: PageContext
@@ -13,6 +13,7 @@ const props = defineProps<{
   projectId?: string | null
 }>()
 const toast = useToast()
+const meta = useMetaStore()
 
 const data = computed(() => props.ctx.data.value)
 const rev = computed(() => data.value?.revision ?? null)
@@ -38,25 +39,57 @@ async function onPickVersion(event: Event) {
   }
 }
 
-/* 引用开发策划：跟随最新（活表）或钉住某个已发布版 */
-const refOptions = ref<Revision[]>([])
+/* 引用开发策划：跟随最新（活表）或钉住某个已发布版；版本列表来自 meta store 缓存 */
 const refBusy = ref(false)
+const refOptions = computed<Revision[]>(() => (props.projectId ? meta.projectRevisions[props.projectId] ?? [] : []))
+const latestPublished = computed<Revision | null>(() => {
+  const list = refOptions.value.filter((r) => r.status === 'published')
+  return list.length ? list.reduce((a, b) => (b.rev_no > a.rev_no ? b : a)) : null
+})
 
 async function loadRefOptions() {
   if (!props.projectId) return
   try {
-    refOptions.value = await api.get<Revision[]>(`/projects/${props.projectId}/revisions`)
+    await meta.loadProjectRevisions(props.projectId)
   } catch {
-    refOptions.value = []
+    /* 拿不到引用版本列表时不挡页面，下拉只显示「跟随最新」 */
   }
 }
+
+/** 引用状态提示：跟随最新但上游已更新（stale），或钉住的版本落后于最新已发布 */
+const pinInfo = computed(() => data.value?.ref_pin ?? null)
+const upstreamHint = computed<{ kind: 'stale' | 'newer'; latest: Revision } | null>(() => {
+  const p = pinInfo.value
+  const latest = latestPublished.value
+  if (!p || !latest) return null
+  if (!p.pinned && p.stale) return { kind: 'stale', latest }
+  if (p.pinned && latest.rev_no > (p.rev_no ?? 0)) return { kind: 'newer', latest }
+  return null
+})
 
 async function onPickRef(event: Event) {
   const value = (event.target as HTMLSelectElement).value
   refBusy.value = true
   try {
     await props.ctx.pin(value === 'latest' ? null : value)
+    if (props.projectId) await meta.loadProjectRevisions(props.projectId, true)
     toast.push(value === 'latest' ? '已改回跟随最新已发布' : '已钉住该引用版本')
+  } catch (e) {
+    toast.push(e instanceof ApiError ? e.message : '设置引用失败', 'err')
+  } finally {
+    refBusy.value = false
+  }
+}
+
+/** 一键改为引用上游最新已发布版（消除 stale / 落后提示，钉到该版） */
+async function adoptLatest() {
+  const hint = upstreamHint.value
+  if (!hint || !props.projectId) return
+  refBusy.value = true
+  try {
+    await props.ctx.pin(hint.latest.id)
+    await meta.loadProjectRevisions(props.projectId, true)
+    toast.push(`已改为引用开发策划 V${hint.latest.rev_no}`)
   } catch (e) {
     toast.push(e instanceof ApiError ? e.message : '设置引用失败', 'err')
   } finally {
@@ -114,17 +147,32 @@ onMounted(loadRefOptions)
           class="select"
           style="width: 210px; height: 28px"
           :disabled="refBusy || isHistory"
-          :value="data?.ref_pin?.pinned ? data.ref_pin.revision_id : 'latest'"
+          :value="pinInfo?.pinned ? pinInfo.revision_id ?? 'latest' : 'latest'"
           @change="onPickRef"
         >
           <option value="latest">跟随最新已发布（活表）</option>
-          <option v-for="v in refOptions.filter((r) => r.status !== 'draft')" :key="v.id" :value="v.id">
+          <option v-for="v in refOptions.filter((r) => r.status === 'published')" :key="v.id" :value="v.id">
             V{{ v.rev_no }}{{ v.reason ? ' · ' + v.reason.slice(0, 12) : '' }}
           </option>
         </select>
-        <span class="tag" :class="{ local: data?.ref_pin?.pinned }">
-          {{ data?.ref_pin?.pinned ? `已钉住 V${data.ref_pin.rev_no ?? '—'}` : `当前 V${data?.ref_pin?.rev_no ?? '—'}` }}
+        <span class="tag" :class="{ local: pinInfo?.pinned }">
+          {{ pinInfo?.pinned ? `已钉住 V${pinInfo.rev_no ?? '—'}` : `当前 V${pinInfo?.rev_no ?? '—'}` }}
         </span>
+        <template v-if="upstreamHint">
+          <span
+            class="badge warn"
+            :title="
+              upstreamHint.kind === 'stale'
+                ? '开发策划已发布更新版本，本页「本项目输入」按最新版计算'
+                : '开发策划有比当前钉住版本更新的已发布版本'
+            "
+          >
+            {{ upstreamHint.kind === 'stale' ? '开发策划已更新' : '有新版本' }} V{{ upstreamHint.latest.rev_no }}
+          </span>
+          <button class="btn sm" :disabled="refBusy || isHistory" @click="adoptLatest">
+            采用 V{{ upstreamHint.latest.rev_no }}
+          </button>
+        </template>
       </template>
 
       <div class="spacer" style="flex: 1" />
@@ -148,7 +196,7 @@ onMounted(loadRefOptions)
       <div class="modal-head">升版：把 V{{ rev?.rev_no }} 发布为归档版本</div>
       <div class="modal-body">
         <p class="small muted" style="margin-top: 0">
-          发布后该版本冻结、不可修改；下一版草稿从它克隆。目标定义钉住的引用同时固定。
+          发布后该版本冻结、不可修改；下一版草稿从它克隆。目标定义跟随最新的引用会在发布时冻结为当前项目最新已发布版。
         </p>
         <div class="field">
           <label>升版原因{{ needReason ? '（必填）' : '（首发可留空）' }}</label>

@@ -16,6 +16,8 @@ node_modules/
 dist/
 .vite/
 *.local
+vd-web/vite.log
+vd-web/vite.err.log
 
 # 编辑器 / 系统
 .vscode/

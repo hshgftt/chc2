@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { api, ApiError } from '@/api/client'
-import type { Vehicle } from '@/api/types'
+import { ApiError } from '@/api/client'
 import { usePageView } from '@/composables/usePageView'
 import { useToast } from '@/composables/useToast'
-import { navNames } from '@/composables/useNavNames'
+import { useMetaStore } from '@/stores/meta'
+import { useNavStore } from '@/stores/nav'
 import RevisionBar from '@/components/RevisionBar.vue'
 import SourcePicker from '@/components/SourcePicker.vue'
 import PanelTable from '@/components/PanelTable.vue'
@@ -12,17 +12,19 @@ import PanelTable from '@/components/PanelTable.vue'
 const props = defineProps<{ subId: string }>()
 const ctx = usePageView({ kind: 'sub', id: () => props.subId }, 'target-definition')
 const toast = useToast()
+const meta = useMetaStore()
+const nav = useNavStore()
 
-// 面包屑要显示子项目名，这里把名字登记到共用的名字缓存
+// 面包屑要显示子项目名，这里把名字登记到 nav store 的名字缓存
 watch(
   () => ctx.data.value?.sub_project,
   (sp) => {
-    if (sp) navNames.subs[sp.id] = sp.name
+    if (sp) nav.recordSub(sp.id, sp.name)
   },
   { immediate: true },
 )
 
-const vehicles = ref<Vehicle[]>([])
+const vehicles = computed(() => meta.vehicles)
 const noteText = ref('')
 const bdsBusy = ref(false)
 
@@ -63,10 +65,7 @@ async function saveNote() {
 }
 
 onMounted(async () => {
-  await Promise.all([
-    ctx.boot(),
-    api.get<Vehicle[]>('/vehicles').then((v) => (vehicles.value = v)),
-  ])
+  await Promise.all([ctx.boot(), meta.loadVehicles()])
 })
 
 const projectId = computed(() => page.value?.sub_project?.project_id ?? null)

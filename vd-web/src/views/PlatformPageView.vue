@@ -1,8 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
-import { api } from '@/api/client'
-import type { Vehicle } from '@/api/types'
+import { computed, onMounted, watch } from 'vue'
 import { usePageView } from '@/composables/usePageView'
+import { useMetaStore } from '@/stores/meta'
 import RevisionBar from '@/components/RevisionBar.vue'
 import PanelTable from '@/components/PanelTable.vue'
 import FormPanel from '@/components/FormPanel.vue'
@@ -12,14 +11,14 @@ import SourcePicker from '@/components/SourcePicker.vue'
 
 const props = defineProps<{ platformId: string; pageKey: string }>()
 
+const meta = useMetaStore()
 const ctx = usePageView({ kind: 'platform', id: () => props.platformId }, props.pageKey)
 const page = computed(() => ctx.data.value)
-const vehicles = ref<Vehicle[]>([])
+const vehicles = computed(() => meta.vehicles)
 
 async function boot() {
   // boot 会恢复本页上次停靠的版本（历史版只读），失效自动回退当前版
-  await ctx.boot()
-  if (!vehicles.value.length) vehicles.value = await api.get<Vehicle[]>('/vehicles')
+  await Promise.all([ctx.boot(), meta.loadVehicles()])
 }
 
 onMounted(boot)

@@ -1,54 +1,30 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
-import { api } from '@/api/client'
-import type { PlanningView, ProjectSummary } from '@/api/types'
-import { PLATFORM_PAGES, navNames } from '@/composables/useNavNames'
-
-interface PlatformRow {
-  id: string
-  code: string
-  name: string
-  draft_rev_no: number | null
-  published_rev_no: number | null
-}
+import { PLATFORM_PAGES, useNavStore } from '@/stores/nav'
 
 const route = useRoute()
-const platforms = ref<PlatformRow[]>([])
-const projects = ref<ProjectSummary[]>([])
-const subs = ref<Record<string, Array<{ id: string; name: string }>>>({})
+const nav = useNavStore()
 const openPlatform = ref<string | null>(null)
 const openProject = ref<string | null>(null)
 const openTop = ref<Record<string, boolean>>({ dashboard: true, platform: true, project: true })
 
 const toggleTop = (key: string) => (openTop.value[key] = !openTop.value[key])
 
-async function loadProjects() {
-  projects.value = await api.get<ProjectSummary[]>('/projects')
-  for (const p of projects.value) navNames.projects[p.id] = `${p.code} ${p.name}`
-}
-
 async function toggleProject(id: string) {
   openProject.value = openProject.value === id ? null : id
-  if (!subs.value[id]) {
-    const view = await api.get<PlanningView>(`/projects/${id}/planning`)
-    subs.value[id] = view.sub_projects.map((s) => ({ id: s.id, name: s.name }))
-    for (const s of view.sub_projects) navNames.subs[s.id] = s.name
-  }
+  await nav.ensureSubs(id)
 }
 
 const isPlatformActive = (id: string) => route.params.platformId === id
 const isProjectActive = (id: string) => route.params.projectId === id
 
 onMounted(async () => {
-  platforms.value = await api.get<PlatformRow[]>('/platforms')
-  for (const p of platforms.value) navNames.platforms[p.id] = p.name
-  await loadProjects()
+  if (!nav.loaded) await nav.load()
   if (route.params.platformId) openPlatform.value = String(route.params.platformId)
   if (route.params.projectId) {
     openProject.value = String(route.params.projectId)
-    await toggleProject(String(route.params.projectId))
-    openProject.value = String(route.params.projectId)
+    await nav.ensureSubs(String(route.params.projectId))
   }
 })
 </script>
@@ -71,7 +47,7 @@ onMounted(async () => {
         <span class="caret">{{ openTop.platform ? '▾' : '▸' }}</span>平台开发
       </button>
       <div v-show="openTop.platform" class="nav-l2">
-        <div v-for="p in platforms" :key="p.id" class="nav-branch">
+        <div v-for="p in nav.platforms" :key="p.id" class="nav-branch">
           <button
             class="nav-l2-btn"
             :class="{ on: isPlatformActive(p.id) }"
@@ -101,7 +77,7 @@ onMounted(async () => {
         <span class="caret">{{ openTop.project ? '▾' : '▸' }}</span>车型开发
       </button>
       <div v-show="openTop.project" class="nav-l2">
-        <div v-for="pr in projects" :key="pr.id" class="nav-branch">
+        <div v-for="pr in nav.projects" :key="pr.id" class="nav-branch">
           <button class="nav-l2-btn" :class="{ on: isProjectActive(pr.id) }" @click="toggleProject(pr.id)">
             <span class="caret">{{ openProject === pr.id ? '▾' : '▸' }}</span>{{ pr.code }}
             <span class="tag tiny">{{ pr.name }}</span>
@@ -114,7 +90,7 @@ onMounted(async () => {
               开发策划
             </router-link>
             <router-link
-              v-for="sub in subs[pr.id] ?? []"
+              v-for="sub in nav.subs[pr.id] ?? []"
               :key="sub.id"
               :to="`/s/${sub.id}/target`"
               :class="{ on: route.params.subId === sub.id }"
@@ -123,7 +99,7 @@ onMounted(async () => {
             </router-link>
           </div>
         </div>
-        <div v-if="!projects.length" class="small muted" style="padding: 6px 12px">还没有项目，先去“新建项目”</div>
+        <div v-if="!nav.projects.length" class="small muted" style="padding: 6px 12px">还没有项目，先去“新建项目”</div>
       </div>
     </div>
   </aside>

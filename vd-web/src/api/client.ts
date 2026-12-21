@@ -4,6 +4,9 @@
  *  真需要拦截器（token 刷新、并发去重）时再加，不要提前抽象。
  */
 
+import { pinia } from '@/stores'
+import { useAuthStore } from '@/stores/auth'
+
 const BASE = '/api/v1'
 
 export class ApiError extends Error {
@@ -17,7 +20,7 @@ export class ApiError extends Error {
 }
 
 /** 开发期假登录：后端用 X-User-Id 认人，接 OIDC 后换成 Authorization 即可 */
-const userId = () => localStorage.getItem('vd.userId') ?? '10000'
+const userId = () => useAuthStore(pinia).userId
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(`${BASE}${path}`, {

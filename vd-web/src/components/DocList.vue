@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { Panel } from '@/api/types'
-import { pageLabel } from '@/composables/useNavNames'
+import { pageLabel } from '@/stores/nav'
 
 const props = defineProps<{ panel: Panel }>()
 

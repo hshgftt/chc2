@@ -1,44 +1,19 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { api } from '@/api/client'
+import { useDashboardStore } from '@/stores/dashboard'
 
-interface DashboardRow {
-  project_id: string
-  project_code: string
-  project_name: string
-  sub_project_id: string
-  sub_project_name: string
-  platform_id: string | null
-  platform_name: string | null
-  perf_manager: string | null
-  brand: string | null
-  sales_region: string | null
-  drive_type: string | null
-  energy_type: string | null
-  steering_type: string | null
-  rear_steer_type: string | null
-  suspension: string | null
-  damper_config: string | null
-  spring_config: string | null
-  tire_config: string | null
-  milestones: Record<string, string | null>
-  platform_docs_version: string | null
-  doc_warning: boolean
-}
-
-const rows = ref<DashboardRow[]>([])
-const loading = ref(true)
+const dash = useDashboardStore()
 const keyword = ref('')
 const brandFilter = ref('')
 const platformFilter = ref('')
 
-const brandOptions = computed(() => Array.from(new Set(rows.value.map((r) => r.brand).filter(Boolean))) as string[])
+const brandOptions = computed(() => Array.from(new Set(dash.rows.map((r) => r.brand).filter(Boolean))) as string[])
 const platformOptions = computed(
-  () => Array.from(new Set(rows.value.map((r) => r.platform_name).filter(Boolean))) as string[],
+  () => Array.from(new Set(dash.rows.map((r) => r.platform_name).filter(Boolean))) as string[],
 )
 
 const filtered = computed(() =>
-  rows.value.filter((r) => {
+  dash.rows.filter((r) => {
     if (brandFilter.value && r.brand !== brandFilter.value) return false
     if (platformFilter.value && r.platform_name !== platformFilter.value) return false
     if (!keyword.value) return true
@@ -59,14 +34,7 @@ const STAGE_LABEL: Record<string, string> = {
   sop: 'SOP',
 }
 
-onMounted(async () => {
-  try {
-    const res = await api.get<{ rows: DashboardRow[] }>('/dashboard')
-    rows.value = res.rows
-  } finally {
-    loading.value = false
-  }
-})
+onMounted(() => void dash.load())
 </script>
 
 <template>
@@ -94,7 +62,7 @@ onMounted(async () => {
       </div>
     </div>
 
-    <div v-if="loading" class="card">加载中…</div>
+    <div v-if="dash.loading" class="card">加载中…</div>
 
     <div v-else class="card flush">
       <div class="table-wrap">

@@ -19,14 +19,24 @@ export type PanelLayout =
 
 export interface Revision {
   id: string
-  scope_type: 'platform' | 'project' | 'sub_target'
+  scope_type: 'platform' | 'project' | 'sub_project'
   scope_id: string
   rev_no: number
-  status: 'draft' | 'published' | 'superseded'
+  /** pending_review 预留给二期审批流，当前不可写 */
+  status: 'draft' | 'pending_review' | 'published'
   reason?: string | null
   based_on_revision_id?: string | null
   published_at?: string | null
   is_editable: boolean
+}
+
+/** 目标定义对开发策划的引用：follow_latest（跟随最新已发布）或 pinned（钉住某个已发布版） */
+export interface RefPin {
+  revision_id: string | null
+  rev_no: number | null
+  pinned: boolean
+  /** 跟随最新时，上游开发策划发布过比上次确认更新的版本 → 提示用户 */
+  stale: boolean
 }
 
 export interface Column {
@@ -108,7 +118,7 @@ export interface PageView {
   page_key: string
   title: string
   revision: Revision
-  ref_pin?: { revision_id: string; rev_no: number | null; pinned: boolean } | null
+  ref_pin?: RefPin | null
   sub_project?: { id: string; name: string; project_id: string; platform_id?: string | null } | null
   platform?: { id: string; code: string; name: string } | null
   sources: Record<string, SourceItem[]>

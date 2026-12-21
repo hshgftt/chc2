@@ -1,27 +1,28 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { api, ApiError } from '@/api/client'
-import type { Platform, ProjectSummary } from '@/api/types'
 import { useToast } from '@/composables/useToast'
+import { useNavStore } from '@/stores/nav'
+import { useMetaStore } from '@/stores/meta'
 
 const router = useRouter()
 const toast = useToast()
+const nav = useNavStore()
+const meta = useMetaStore()
 
-const projects = ref<ProjectSummary[]>([])
-const platforms = ref<Platform[]>([])
 const loading = ref(true)
 const showCreate = ref(false)
 const busy = ref(false)
 const draft = ref({ code: '', name: '', platform_id: '', sub_names: 'E1,E2' })
 
+const projects = computed(() => nav.projects)
+const platforms = computed(() => meta.platforms)
+
 async function load() {
   loading.value = true
   try {
-    ;[projects.value, platforms.value] = await Promise.all([
-      api.get<ProjectSummary[]>('/projects'),
-      api.get<Platform[]>('/platforms'),
-    ])
+    await Promise.all([nav.reloadProjects(), meta.loadPlatforms()])
   } catch (e) {
     toast.push(e instanceof ApiError ? e.message : '加载失败', 'err')
   } finally {
@@ -45,6 +46,7 @@ async function create() {
     })
     showCreate.value = false
     toast.push('项目已创建，V1 草稿可编辑')
+    await nav.reloadProjects()
     await router.push(`/p/${res.project_id}/planning`)
   } catch (e) {
     toast.push(e instanceof ApiError ? e.message : '创建失败', 'err')

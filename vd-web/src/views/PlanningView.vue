@@ -1,29 +1,23 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { api, ApiError } from '@/api/client'
-import type {
-  Brand, Catalog, Checklist, PlanningView, Platform, ProjectProfile, Revision, Scheme, SubProject, TuningPlan, VehicleParam,
-} from '@/api/types'
-import { useToast } from '@/composables/useToast'
+import { computed, onMounted } from 'vue'
+import { storeToRefs } from 'pinia'
+import type { Checklist, SubProject, TuningPlan, VehicleParam } from '@/api/types'
+import { usePlanningStore } from '@/stores/planning'
+import { useMetaStore } from '@/stores/meta'
 
 const props = defineProps<{ projectId: string }>()
-const toast = useToast()
+const planning = usePlanningStore()
+const meta = useMetaStore()
 
-const view = ref<PlanningView | null>(null)
-const catalog = ref<Catalog | null>(null)
-const brands = ref<Brand[]>([])
-const platforms = ref<Platform[]>([])
-const schemes = ref<Scheme[]>([])
-const loading = ref(true)
-const activeSubId = ref('')
+const {
+  view, loading, activeSub, editable, canAssumeSame, revisions,
+  profile, directions, params, subForm, sameSource, newSubName, schemes,
+} = storeToRefs(planning)
 
-const profile = ref<Record<string, any>>({})
-const directions = ref<string[]>([])
-const params = ref<Record<string, string | number | null>>({})
-const subForm = ref({ name: '', platform_id: '', front_scheme_id: '', rear_scheme_id: '' })
-const sameSource = ref('')
-const newSubName = ref('')
+const catalog = computed(() => meta.catalog)
+const brands = computed(() => meta.brands)
 
+/* 表单字段骨架（展示配置放组件里；数据与动作都在 Pinia 的 planning store） */
 const PARAM_GROUPS: Array<{ title: string; items: Array<{ key: keyof VehicleParam; label: string; unit?: string; kind: 'num' | 'text' }> }> = [
   {
     title: '尺寸与载荷',
@@ -74,189 +68,6 @@ const PARAM_GROUPS: Array<{ title: string; items: Array<{ key: keyof VehiclePara
   },
 ]
 
-const activeSub = computed<SubProject | null>(
-  () => view.value?.sub_projects.find((s) => s.id === activeSubId.value) ?? view.value?.sub_projects[0] ?? null,
-)
-const editable = computed(() => view.value?.revision.status === 'draft')
-const canAssumeSame = computed(() => (view.value?.sub_projects.length ?? 0) > 1)
-
-function apply(v: PlanningView) {
-  view.value = v
-  if (!activeSubId.value || !v.sub_projects.some((s) => s.id === activeSubId.value)) {
-    activeSubId.value = v.sub_projects[0]?.id ?? ''
-  }
-  profile.value = { ...(v.profile ?? {}) }
-  directions.value = [...(v.profile?.perf_improve_directions ?? [])]
-  loadSubDraft()
-}
-
-function loadSubDraft() {
-  const sub = activeSub.value
-  if (!sub) return
-  params.value = { ...(sub.vehicle_param ?? {}) }
-  subForm.value = {
-    name: sub.name,
-    platform_id: sub.platform_id ?? '',
-    front_scheme_id: sub.front_scheme_id ?? '',
-    rear_scheme_id: sub.rear_scheme_id ?? '',
-  }
-  sameSource.value = view.value?.sub_projects.find((s) => s.id !== sub.id)?.id ?? ''
-}
-
-async function load(revision?: string | null) {
-  loading.value = true
-  try {
-    const qs = revision && revision !== 'current' ? `?revision=${encodeURIComponent(revision)}` : ''
-    const [planning, cat, brandList, platformList] = await Promise.all([
-      api.get<PlanningView>(`/projects/${props.projectId}/planning${qs}`),
-      api.get<Catalog>('/meta/catalog'),
-      api.get<Brand[]>('/brands'),
-      api.get<Platform[]>('/platforms'),
-    ])
-    catalog.value = cat
-    brands.value = brandList
-    platforms.value = platformList
-    // 方案列表属于主数据，平台确定后拉一次就够，切历史版不用重复拉
-    const platformId = planning.project.platform_id
-    if (platformId && schemes.value.length === 0) {
-      schemes.value = await api.get<Scheme[]>(`/platforms/${platformId}/schemes`)
-    }
-    apply(planning)
-  } catch (e) {
-    // 停靠的历史版不存在（比如库重建），回退当前版而不是停在错误页
-    if (revision && revision !== 'current') {
-      writeStop(null)
-      return load()
-    }
-    toast.push(e instanceof ApiError ? e.message : '加载失败', 'err')
-  } finally {
-    loading.value = false
-  }
-}
-
-/* ---------------------------------------------------------------- 项目级 */
-async function saveProfile() {
-  try {
-    const body: Record<string, unknown> = { ...profile.value, perf_improve_directions: directions.value }
-    delete body.id
-    const v = await api.patch<PlanningView>(`/projects/${props.projectId}/planning`, body)
-    apply(v)
-    toast.push('项目信息已保存')
-  } catch (e) {
-    toast.push(e instanceof ApiError ? e.message : '保存失败', 'err')
-  }
-}
-
-function toggleDirection(code: string) {
-  directions.value = directions.value.includes(code)
-    ? directions.value.filter((d) => d !== code)
-    : [...directions.value, code]
-}
-
-/* ---------------------------------------------------------------- 子项目 */
-async function saveSub() {
-  const sub = activeSub.value
-  if (!sub) return
-  try {
-    const v = await api.put<PlanningView>(`/projects/${props.projectId}/planning/sub-projects/${sub.id}`, {
-      name: subForm.value.name,
-      platform_id: subForm.value.platform_id || null,
-      seq: sub.seq,
-      front_scheme_id: subForm.value.front_scheme_id || null,
-      rear_scheme_id: subForm.value.rear_scheme_id || null,
-    })
-    apply(v)
-    toast.push('子项目已保存')
-  } catch (e) {
-    toast.push(e instanceof ApiError ? e.message : '保存失败', 'err')
-  }
-}
-
-async function addSub() {
-  const name = newSubName.value.trim()
-  if (!name) return
-  try {
-    const res = await api.post<{ sub_project_id: string }>(`/projects/${props.projectId}/planning/sub-projects`, {
-      name,
-      platform_id: null,
-      seq: view.value?.sub_projects.length ?? 0,
-    })
-    await load()
-    activeSubId.value = res.sub_project_id
-    newSubName.value = ''
-    loadSubDraft()
-    toast.push(`已添加子项目 ${name}，20 项阶段矩阵与 10 个节点已铺好`)
-  } catch (e) {
-    toast.push(e instanceof ApiError ? e.message : '添加失败', 'err')
-  }
-}
-
-async function saveParams() {
-  const sub = activeSub.value
-  if (!sub) return
-  try {
-    const body: Record<string, unknown> = {}
-    for (const group of PARAM_GROUPS) {
-      for (const item of group.items) {
-        const v = params.value[item.key as string]
-        body[item.key as string] = v === '' ? null : v
-      }
-    }
-    const v = await api.put<PlanningView>(
-      `/projects/${props.projectId}/planning/sub-projects/${sub.id}/vehicle-param`,
-      body,
-    )
-    apply(v)
-    toast.push('整车参数已保存，目标页的目标输入随之更新')
-  } catch (e) {
-    toast.push(e instanceof ApiError ? e.message : '保存失败', 'err')
-  }
-}
-
-function onParamInput(key: string, e: Event, kind: 'num' | 'text') {
-  const raw = (e.target as HTMLInputElement).value
-  params.value = { ...params.value, [key]: raw === '' ? null : kind === 'num' ? Number(raw) : raw }
-}
-
-/* ---------------------------------------------------------------- 调校策划 */
-const tuningDomains = computed(() => catalog.value?.tuning_domains ?? [])
-const resultKinds = computed(() => catalog.value?.tuning_result_kinds ?? [])
-
-function planOf(domain: string): TuningPlan | undefined {
-  return activeSub.value?.tuning_plans.find((p) => p.domain === domain)
-}
-
-async function ensurePlans() {
-  const sub = activeSub.value
-  if (!sub || !catalog.value) return
-  try {
-    for (const [idx, d] of tuningDomains.value.entries()) {
-      if (planOf(d.code)) continue
-      await api.post(`/projects/${props.projectId}/planning/sub-projects/${sub.id}/tuning-plans`, {
-        domain: d.code,
-        seq: idx,
-      })
-    }
-    await load()
-    toast.push('已生成四个领域的策划行')
-  } catch (e) {
-    toast.push(e instanceof ApiError ? e.message : '生成失败', 'err')
-  }
-}
-
-async function patchPlan(plan: TuningPlan, patch: Record<string, unknown>) {
-  try {
-    const v = await api.patch<PlanningView>(`/projects/${props.projectId}/planning/tuning-plans/${plan.id}`, {
-      domain: plan.domain,
-      seq: plan.seq,
-      ...patch,
-    })
-    apply(v)
-  } catch (e) {
-    toast.push(e instanceof ApiError ? e.message : '保存失败', 'err')
-  }
-}
-
 const DETAIL_FIELDS: Record<string, Array<{ key: string; label: string }>> = {
   damper: [
     { key: 'damper_type', label: '减振器型式' },
@@ -283,12 +94,13 @@ const DETAIL_FIELDS: Record<string, Array<{ key: string; label: string }>> = {
   ],
 }
 
-async function patchDetail(plan: TuningPlan, key: string, e: Event) {
-  const detail = { ...(plan.detail ?? {}), [key]: (e.target as HTMLInputElement).value || null }
-  await patchPlan(plan, { detail })
+const tuningDomains = computed(() => catalog.value?.tuning_domains ?? [])
+const resultKinds = computed(() => catalog.value?.tuning_result_kinds ?? [])
+
+function planOf(domain: string): TuningPlan | undefined {
+  return activeSub.value?.tuning_plans.find((p) => p.domain === domain)
 }
 
-/* ---------------------------------------------------------------- 阶段矩阵 */
 function checklistOf(sub: SubProject, kind: 'work_stage' | 'process_control', stageCode?: string): Checklist | undefined {
   return sub.checklists.find((c) => c.kind === kind && (stageCode === undefined || c.stage_code === stageCode))
 }
@@ -297,159 +109,59 @@ function itemState(sub: SubProject, kind: 'work_stage' | 'process_control', stag
   return checklistOf(sub, kind, stageCode)?.items.find((i) => i.item_code === code) ?? null
 }
 
-async function setState(
-  sub: SubProject, kind: 'work_stage' | 'process_control', stageCode: string | undefined, code: string, e: Event,
-) {
-  const state = (e.target as HTMLSelectElement).value || null
-  const cl = checklistOf(sub, kind, stageCode)
-  if (!cl) return
-  try {
-    await api.put(`/planning/checklists/${cl.id}/items/${code}`, {
-      state,
-      ref_sub_project_id: state === 'same' ? sameSource.value || null : null,
-    })
-    await reload()
-  } catch (err) {
-    toast.push(err instanceof ApiError ? err.message : '保存失败', 'err')
-  }
-}
-
-async function assumeSameAll() {
-  const sub = activeSub.value
-  if (!sub || !catalog.value || !sameSource.value) {
-    toast.push('先选来源子项目', 'err')
-    return
-  }
-  const cl = checklistOf(sub, 'work_stage')
-  if (!cl) return
-  try {
-    const codes = catalog.value.work_stage_items.map((i) => i.code)
-    const res = await api.post<{ updated: number }>(`/planning/checklists/${cl.id}/assume-same`, {
-      item_codes: codes,
-      source_sub_project_id: sameSource.value,
-    })
-    await reload()
-    toast.push(`整表视同完成，更新 ${res.updated} 项`)
-  } catch (e) {
-    toast.push(e instanceof ApiError ? e.message : '操作失败', 'err')
-  }
-}
-
-/* ---------------------------------------------------------------- 节点 */
 function milestoneOf(sub: SubProject, node: string) {
   return sub.milestones.find((m) => m.node_code === node) ?? null
 }
 
-async function patchMilestone(sub: SubProject, node: string, patch: Record<string, unknown>) {
-  try {
-    await api.put(`/projects/${props.projectId}/planning/sub-projects/${sub.id}/milestones/${node}`, patch)
-    await reload()
-  } catch (e) {
-    toast.push(e instanceof ApiError ? e.message : '保存失败', 'err')
+/* ---------------------------------------------------------------- 事件 → store 动作 */
+function saveParams() {
+  const body: Record<string, unknown> = {}
+  for (const group of PARAM_GROUPS) {
+    for (const item of group.items) {
+      const v = params.value[item.key as string]
+      body[item.key as string] = v === '' ? null : v
+    }
   }
+  void planning.saveParams(body)
+}
+
+function onParamInput(key: string, e: Event, kind: 'num' | 'text') {
+  planning.onParamInput(key, (e.target as HTMLInputElement).value, kind)
+}
+
+async function patchPlan(plan: TuningPlan, patch: Record<string, unknown>) {
+  await planning.patchPlan(plan, patch)
+}
+
+async function patchDetail(plan: TuningPlan, key: string, e: Event) {
+  await planning.patchDetail(plan, key, (e.target as HTMLInputElement).value)
+}
+
+async function setState(
+  sub: SubProject, kind: 'work_stage' | 'process_control', stageCode: string | undefined, code: string, e: Event,
+) {
+  await planning.setState(sub, kind, stageCode, code, (e.target as HTMLSelectElement).value || null)
 }
 
 async function onMilestoneState(sub: SubProject, node: string, e: Event) {
-  const state = (e.target as HTMLSelectElement).value || null
-  await patchMilestone(sub, node, {
-    state,
-    date_value: state === 'date' ? milestoneOf(sub, node)?.date_value ?? null : null,
-    ref_sub_project_id: state === 'same' ? sameSource.value || null : null,
-  })
+  await planning.onMilestoneState(sub, node, (e.target as HTMLSelectElement).value || null)
 }
 
 async function onMilestoneDate(sub: SubProject, node: string, e: Event) {
-  const value = (e.target as HTMLInputElement).value || null
-  await patchMilestone(sub, node, { state: value ? 'date' : null, date_value: value })
+  await planning.onMilestoneDate(sub, node, (e.target as HTMLInputElement).value || null)
 }
 
-async function reload() {
-  const v = await api.get<PlanningView>(`/projects/${props.projectId}/planning`)
-  apply(v)
+function onPickVersion(e: Event) {
+  void planning.onPickVersion((e.target as HTMLSelectElement).value)
 }
 
-/* ---------------------------------------------------------------- 版本 */
-const revisions = ref<Revision[]>([])
-
-/** 本页停靠版本：刷新后仍停在看过的那一版 */
-const stopKey = () => `vd.stopRev:${window.location.pathname}`
-const readStop = (): string | null => {
-  try {
-    return window.localStorage.getItem(stopKey())
-  } catch {
-    return null
-  }
-}
-const writeStop = (id: string | null) => {
-  try {
-    if (id) window.localStorage.setItem(stopKey(), id)
-    else window.localStorage.removeItem(stopKey())
-  } catch {
-    /* 隐私模式忽略 */
-  }
-}
-
-async function loadRevisions() {
-  try {
-    revisions.value = await api.get<Revision[]>(`/projects/${props.projectId}/revisions`)
-  } catch {
-    revisions.value = []
-  }
-}
-
-async function onPickVersion(event: Event) {
-  const value = (event.target as HTMLSelectElement).value
-  const target = value === 'current' ? null : value
-  writeStop(target)
-  await load(target ?? 'current')
-}
-
-async function backToCurrent() {
-  writeStop(null)
-  await load('current')
-}
-
-async function publish() {
-  const rev = view.value?.revision
-  if (!rev) return
-  const reason = rev.rev_no > 1 ? window.prompt('升版原因（第 2 版起必填）') ?? '' : ''
-  if (rev.rev_no > 1 && !reason.trim()) return
-  try {
-    await api.post(`/revisions/${rev.id}/publish`, { reason: reason.trim() || null })
-    // 升版即归档 + 克隆出下一版草稿，跟"信息变更只能升版"的习惯一致
-    await api.post(`/revisions/${rev.id}/draft`)
-    writeStop(null)
-    await load()
-    await loadRevisions()
-    toast.push('已升版：上一版归档，新草稿已就绪')
-  } catch (e) {
-    toast.push(e instanceof ApiError ? e.message : '发布失败', 'err')
-  }
-}
-
-async function openDraft() {
-  const rev = view.value?.revision
-  if (!rev) return
-  try {
-    await api.post(`/revisions/${rev.id}/draft`)
-    writeStop(null)
-    await load()
-    await loadRevisions()
-    toast.push('已开新草稿')
-  } catch (e) {
-    toast.push(e instanceof ApiError ? e.message : '操作失败', 'err')
-  }
-}
-
-function switchSub(id: string) {
-  activeSubId.value = id
-  loadSubDraft()
-}
+const {
+  saveProfile, toggleDirection, saveSub, addSub, ensurePlans, assumeSameAll,
+  backToCurrent, publish, openDraft, switchSub,
+} = planning
 
 onMounted(async () => {
-  await loadRevisions()
-  const stop = readStop()
-  await load(stop ?? 'current')
+  await planning.boot(props.projectId)
 })
 </script>
 
