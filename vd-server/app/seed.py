@@ -13,37 +13,22 @@ from sqlalchemy.orm import Session
 
 from app import constants as C
 from app.models import (
-    Brand,
-    MetricValue,
-    MilestoneItem,
-    MilestonePlan,
     Platform,
     Project,
     Revision,
-    StructureField,
     StructureRow,
     SubProject,
-    TuningPlan,
-    TuningPlanDamper,
     UserAccount,
+    VehiclePartChoice,
     VehicleRef,
-    VehicleSource,
     new_id,
 )
-from app.schemas import CellIn, FormValueIn, SourceIn
+from app.schemas import CellIn, FormValueIn, SourceIn, TuningPlanDetailOut, TuningPlanIn
 from app.seed_metrics import CATALOG_VERSION, METRICS
 from app.services import pageview as pv
 from app.services import planning as ps
 from app.services import structure as st
 from app.services import versioning as vs
-
-BRANDS = [
-    ("wangchao", "王朝"),
-    ("haiyang", "海洋"),
-    ("tengshi", "腾势"),
-    ("yangwang", "仰望"),
-    ("fangchengbao", "方程豹"),
-]
 
 PLATFORMS = [
     ("FEA", "FEA", "纯电", False, 1),
@@ -75,8 +60,6 @@ def seed_all(session: Session) -> None:
 
     for employee_no, name, email, is_admin in USERS:
         session.add(UserAccount(id=new_id(), employee_no=employee_no, name=name, email=email, is_admin=is_admin))
-    for idx, (code, name) in enumerate(BRANDS):
-        session.add(Brand(code=code, name=name, sort_no=idx))
 
     platforms: dict[str, Platform] = {}
     for idx, (code, name, ptype, has_hl, ext_id) in enumerate(PLATFORMS):
@@ -147,9 +130,20 @@ def _seed_system_catalog(session: Session) -> None:
                 sort_no=metric["sort_no"],
             )
         )
+    for idx, (panel_code, module_key) in enumerate(C.SYSTEM_MODULES.items()):
+        st.upsert_module(
+            session,
+            C.SYSTEM_OWNER_KEY,
+            None,
+            module_key,
+            module_name=C.PANEL_LABELS.get(panel_code, module_key),
+            columns=[{"key": C.FIELD_TARGET, "label": "目标值"}],
+            sort_no=idx,
+        )
     for module_key in C.SYSTEM_MODULES.values():
         st.register_local_field(
-            session, module_key, C.FIELD_TARGET, "目标值", None, value_type="number", direction=None
+            session, module_key, C.FIELD_TARGET, "目标值", None, value_type="number", direction=None,
+            owner_key=C.SYSTEM_OWNER_KEY,
         )
 
 
@@ -332,22 +326,17 @@ def _seed_demo_project(session: Session, platform: Platform) -> None:
     subs = list(
         session.execute(select(SubProject).where(SubProject.project_id == project.id).order_by(SubProject.seq)).scalars()
     )
-    from app.models import PlatformScheme
-
-    schemes = list(
-        session.execute(
-            select(PlatformScheme).where(PlatformScheme.platform_id == platform.id).order_by(PlatformScheme.sort_no)
-        ).scalars()
-    )
-    front = next((s for s in schemes if s.category == "前悬架"), None)
-    rear = next((s for s in schemes if s.category == "后悬架"), None)
+    # 悬架方案从平台结构行派生（v2 不建 platform_scheme 表）
+    schemes = st.derive_schemes(session, platform.id, domain="suspension")
+    front = next((s for s in schemes if s["category"] == "前悬架"), None)
+    rear = next((s for s in schemes if s["category"] == "后悬架"), None)
 
     for idx, sub in enumerate(subs):
         ps.upsert_sub_project_profile(
             session,
             draft.id,
             sub.id,
-            {"front_scheme_id": front.id if front else None, "rear_scheme_id": rear.id if rear else None},
+            {"front_scheme_id": front["id"] if front else None, "rear_scheme_id": rear["id"] if rear else None},
         )
         ps.upsert_vehicle_param(
             session,
@@ -385,8 +374,6 @@ def _seed_demo_project(session: Session, platform: Platform) -> None:
     sub1 = subs[0]
 
     # 车型部件配置：引用平台结构行（减振器 / 弹簧 / 轮胎），不是写死三列
-    from app.models import VehiclePartChoice
-
     def part_rows(module_key: str) -> list:
         return list(
             session.execute(
@@ -418,33 +405,24 @@ def _seed_demo_project(session: Session, platform: Platform) -> None:
                 )
             )
     session.flush()
-    plan = TuningPlan(
-        id=new_id(),
-        revision_id=draft.id,
-        sub_project_id=sub1.id,
-        domain="damper",
-        seq=0,
-        result_kind="new",
-        logic_note="平台首款车型，阀系全新开发。",
-    )
-    session.add(plan)
-    session.flush()
-    session.add(
-        TuningPlanDamper(plan_id=plan.id, damper_type="主动减振器", valve_type="双阀", valve_version="V1.0", supplier="BYD")
+    ps.add_tuning_plan(
+        session,
+        draft.id,
+        sub1.id,
+        TuningPlanIn(
+            domain="damper",
+            seq=0,
+            result_kind="new",
+            logic_note="平台首款车型，阀系全新开发。",
+            detail=TuningPlanDetailOut(
+                damper_type="主动减振器", valve_type="双阀", valve_version="V1.0", supplier="BYD"
+            ),
+        ),
     )
 
     for sub, s0, sop in ((subs[0], date(2026, 3, 1), date(2027, 6, 1)), (subs[1], date(2026, 5, 1), date(2027, 9, 1))):
-        m_plan = session.execute(
-            select(MilestonePlan).where(
-                MilestonePlan.revision_id == draft.id, MilestonePlan.sub_project_id == sub.id
-            )
-        ).scalar_one()
         for node, value in (("s0_trial", s0), ("sop", sop)):
-            item = session.execute(
-                select(MilestoneItem).where(MilestoneItem.plan_id == m_plan.id, MilestoneItem.node_code == node)
-            ).scalar_one()
-            item.state = "date"
-            item.date_value = value
+            ps.update_milestone(session, draft.id, sub.id, node, state="date", date_value=value)
 
     session.flush()
     vs.publish(session, draft, "首发版", actor.id)
@@ -454,7 +432,7 @@ def _seed_demo_project(session: Session, platform: Platform) -> None:
 
 
 def _seed_target_values(session: Session, sub: SubProject, platform: Platform, actor_id: str) -> None:
-    rev = vs.require_draft(session, C.SCOPE_SUB_TARGET, sub.id, "current")
+    rev = vs.require_draft(session, C.SCOPE_SUB_PROJECT, sub.id, "current")
     vehicles = list(session.execute(select(VehicleRef).order_by(VehicleRef.full_name)).scalars())
     # 按名字取，而不是按下标：中文按码点排序，"汉" 不一定是第 1 台
     base = next((v for v in vehicles if "比亚迪-汉" in v.full_name), vehicles[0])
@@ -463,7 +441,6 @@ def _seed_target_values(session: Session, sub: SubProject, platform: Platform, a
     pv.put_sources(
         session,
         rev.id,
-        sub.id,
         [
             SourceIn(role=C.ROLE_BASE, seq=1, vehicle_id=base.id),
             SourceIn(role=C.ROLE_CORE, seq=1, vehicle_id=core.id),
@@ -516,7 +493,7 @@ def _seed_target_values(session: Session, sub: SubProject, platform: Platform, a
     add_system(C.SYSTEM_MODULES[C.PANEL_HANDLING], "handling_min_turning_diameter", "lte", None, 11.6, "≤11.6", 11.2)
     add_system(C.SYSTEM_MODULES[C.PANEL_HANDLING], "handling_roll_gradient_0_3g", "lte", None, 3.2, "≤3.2", 3.5)
 
-    pv.write_cells(session, rev.id, C.SCOPE_SUB_TARGET, items)
+    pv.write_cells(session, rev.id, items)
 
     # 平台驱动的模块：衬套静刚度（本项目 + 核心竞品）
     stiffness_rows = session.execute(
@@ -533,7 +510,6 @@ def _seed_target_values(session: Session, sub: SubProject, platform: Platform, a
         pv.write_cells(
             session,
             rev.id,
-            C.SCOPE_SUB_TARGET,
             [
                 CellIn(row_id=row.id, field_key="x", dim_key=C.DIM_PROJECT, value_form="plain", num_min=1200, num_max=1200, text_value="1200"),
                 CellIn(row_id=row.id, field_key="x", dim_key=core_dim, value_form="plain", num_min=950, num_max=950, text_value="950"),
@@ -666,7 +642,6 @@ def _seed_platform_dev(session: Session, platform: Platform) -> None:
     pv.put_sources(
         session,
         rev.id,
-        None,
         [
             SourceIn(role=C.ROLE_BASE, seq=1, vehicle_id=base.id if base else None),
             SourceIn(role=C.ROLE_CORE, seq=1, vehicle_id=core.id if core else None),
@@ -723,5 +698,5 @@ def _seed_platform_dev(session: Session, platform: Platform) -> None:
             cells.append(CellIn(row_id=turn.id, field_key=C.FIELD_TARGET, dim_key=f"vehicle:{core.id}", value_form="plain", num_min=11.6, num_max=11.6))
         cells.append(CellIn(row_id=turn.id, field_key=C.FIELD_CONTROL_LEVEL, dim_key=C.DIM_PLATFORM, value_form="text", text_value="B"))
         cells.append(CellIn(row_id=turn.id, field_key=C.FIELD_METRIC_SCOPE, dim_key=C.DIM_PLATFORM, value_form="text", text_value="platform"))
-    pv.write_cells(session, rev.id, C.SCOPE_PLATFORM, cells)
+    pv.write_cells(session, rev.id, cells)
     session.flush()

@@ -1,7 +1,7 @@
 """平台开发 8 个页面 + 车型看板。
 
 平台页与车型页共用同一套引擎：页面配方在 views.py，行在 structure_row，
-值在 metric_value / vehicle_source / page_form_value。这里只做"取版本 → 装配 → 写"。
+值在 metric_value / vehicle_source / form_value / note。这里只做"取版本 → 装配 → 写"。
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app import constants as C
 from app.api.deps import get_actor, session_dep
-from app.models import PageNote, Platform, Revision, UserAccount, new_id
+from app.models import Platform, Revision, UserAccount
 from app.schemas import (
     CellBatchIn,
     FormBatchIn,
@@ -66,7 +66,7 @@ def put_cells(
 ):
     rev = _require_draft(session, platform_id)
     try:
-        pv.write_cells(session, rev.id, C.SCOPE_PLATFORM, payload.items)
+        pv.write_cells(session, rev.id, payload.items, actor.id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     session.commit()
@@ -83,7 +83,7 @@ def put_sources(
 ):
     rev = _require_draft(session, platform_id)
     try:
-        pv.put_sources(session, rev.id, None, sources)
+        pv.put_sources(session, rev.id, sources)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     session.commit()
@@ -140,17 +140,7 @@ def add_note(
     actor: UserAccount = Depends(get_actor),
 ):
     rev = _require_draft(session, platform_id)
-    note = PageNote(
-        id=new_id(),
-        revision_id=rev.id,
-        page_key=page_key,
-        panel_key=payload.panel_key,
-        row_id=payload.row_id,
-        note_type=payload.note_type,
-        content=payload.content,
-        attachment_id=payload.attachment_id,
-    )
-    session.add(note)
+    note = pv.add_note(session, rev.id, page_key, payload, actor.id)
     session.commit()
     return {"note_id": note.id}
 

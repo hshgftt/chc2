@@ -6,15 +6,17 @@ from sqlalchemy.orm import Session
 
 from app import constants as C
 from app.api.deps import session_dep
-from app.models import Brand, Platform, PlatformDamperType, PlatformScheme, VehicleRef
+from app.models import Platform, VehicleRef
 from app.schemas import BrandOut, DamperTypeOut, PlatformOut, SchemeOut, VehicleOut
+from app.services import structure as st
 
 router = APIRouter(tags=["基础数据"])
 
 
 @router.get("/brands", response_model=list[BrandOut])
-def list_brands(session: Session = Depends(session_dep)):
-    return list(session.execute(select(Brand).where(Brand.is_active.is_(True)).order_by(Brand.sort_no)).scalars())
+def list_brands():
+    """品牌是体系常量（不建表）：字典接口保持原形状，前端不用改。"""
+    return [BrandOut(code=code, name=name, sort_no=idx) for idx, (code, name) in enumerate(C.BRANDS)]
 
 
 @router.get("/platforms", response_model=list[PlatformOut])
@@ -29,23 +31,15 @@ def list_schemes(
     category: str | None = None,
     session: Session = Depends(session_dep),
 ):
-    stmt = select(PlatformScheme).where(PlatformScheme.platform_id == platform_id)
-    if domain:
-        stmt = stmt.where(PlatformScheme.domain == domain)
-    if category:
-        stmt = stmt.where(PlatformScheme.category == category)
-    return list(session.execute(stmt.order_by(PlatformScheme.sort_no)).scalars())
+    """悬架 / 动力总成方案：从 structure_row(suspension / powertrain) 派生，不单独建表。"""
+    rows = st.derive_schemes(session, platform_id, domain=domain, category=category)
+    return [SchemeOut(**row) for row in rows]
 
 
 @router.get("/platforms/{platform_id}/damper-types", response_model=list[DamperTypeOut])
 def list_damper_types(platform_id: str, session: Session = Depends(session_dep)):
-    return list(
-        session.execute(
-            select(PlatformDamperType)
-            .where(PlatformDamperType.platform_id == platform_id)
-            .order_by(PlatformDamperType.sort_no)
-        ).scalars()
-    )
+    """减振器类型：从 structure_row(damper) 派生。"""
+    return [DamperTypeOut(damper_type=name) for name in st.derive_damper_types(session, platform_id)]
 
 
 @router.get("/meta/catalog")

@@ -20,7 +20,7 @@ def list_project_revisions(project_id: str, session: Session = Depends(session_d
 
 @router.get("/sub-projects/{sub_project_id}/revisions", response_model=list[RevisionOut])
 def list_target_revisions(sub_project_id: str, session: Session = Depends(session_dep)):
-    return [revision_out(r, editable=True) for r in vs.list_revisions(session, C.SCOPE_SUB_TARGET, sub_project_id)]
+    return [revision_out(r, editable=True) for r in vs.list_revisions(session, C.SCOPE_SUB_PROJECT, sub_project_id)]
 
 
 @router.post("/revisions/{revision_id}/publish", response_model=RevisionOut)
@@ -30,10 +30,10 @@ def publish(
     session: Session = Depends(session_dep),
     actor: UserAccount = Depends(get_actor),
 ):
-    """升版 = 把草稿发布，历史版自动变 superseded。
+    """升版 = 把草稿发布归档（v2 不再存 superseded：同 scope 下 rev_no 最大的 published 即当前生效版）。
 
     没有"归档到快照表 + 清空活跃版"这一步：草稿行本身就是新版本的完整内容，
-    发布只是换状态，回滚/对比都靠 revision_id 查。
+    发布只是换状态，回滚/对比都靠 revision_id 查。目标定义发布时引用冻结为 pinned。
     """
     rev = session.get(Revision, revision_id)
     if rev is None:

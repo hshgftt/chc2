@@ -2,33 +2,14 @@ from __future__ import annotations
 
 from datetime import date
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app import constants as C
 from app.api.deps import get_actor, session_dep
-from app.models import (
-    Checklist,
-    ChecklistItem,
-    MilestoneItem,
-    MilestonePlan,
-    Project,
-    ProjectMember,
-    ProjectProfile,
-    Revision,
-    SubProject,
-    SubProjectProfile,
-    TuningPlan,
-    TuningPlanDamper,
-    TuningPlanSpringStabilizer,
-    TuningPlanSteering,
-    TuningPlanTire,
-    UserAccount,
-    VehicleParam,
-    new_id,
-)
+from app.models import Project, Revision, SubProject, UserAccount, new_id
 from app.schemas import (
     AssumeSameIn,
     PlanningView,
@@ -39,7 +20,6 @@ from app.schemas import (
 )
 from app.services import planning as ps
 from app.services import versioning as vs
-from app.services.versioning import RevisionLocked, RevisionNotFound
 
 router = APIRouter(tags=["开发策划"])
 
@@ -68,7 +48,6 @@ def create_project(
     project = Project(id=new_id(), code=payload.code, name=payload.name, platform_id=payload.platform_id, owner_id=actor.id)
     session.add(project)
     session.flush()
-    session.add(ProjectMember(id=new_id(), project_id=project.id, user_id=actor.id, role="owner"))
 
     draft = Revision(
         id=new_id(),
@@ -191,28 +170,7 @@ def put_vehicle_param(
     return ps.get_planning_view(session, project_id, "draft")
 
 
-# ------------------------------------------------------------------ 调校策划
-def _write_detail(session: Session, plan: TuningPlan, detail) -> None:
-    data = detail.model_dump(exclude_unset=True) if detail else {}
-    model_map = {
-        "damper": (TuningPlanDamper, ["damper_type", "valve_type", "valve_version", "supplier"]),
-        "spring_stabilizer": (
-            TuningPlanSpringStabilizer,
-            ["spring_type", "spring_supplier", "stabilizer_type", "stabilizer_supplier"],
-        ),
-        "tire": (TuningPlanTire, ["front_tire_spec", "front_supplier", "rear_tire_spec", "rear_supplier"]),
-        "steering": (TuningPlanSteering, ["model", "hardware_supplier", "software_supplier"]),
-    }
-    model, fields = model_map[plan.domain]
-    row = session.get(model, plan.id)
-    if row is None:
-        row = model(plan_id=plan.id)
-        session.add(row)
-    for field in fields:
-        if field in data:
-            setattr(row, field, data[field])
-
-
+# ------------------------------------------------------------------ 调校策划（form_row：planning.tuning）
 @router.post("/projects/{project_id}/planning/sub-projects/{sub_project_id}/tuning-plans", status_code=201)
 def create_tuning_plan(
     project_id: str,
@@ -224,23 +182,9 @@ def create_tuning_plan(
     if payload.domain not in C.TUNING_DOMAIN_LABELS:
         raise HTTPException(status_code=400, detail="未知调校领域")
     draft = vs.require_draft(session, C.SCOPE_PROJECT, project_id)
-    plan = TuningPlan(
-        id=new_id(),
-        revision_id=draft.id,
-        sub_project_id=sub_project_id,
-        domain=payload.domain,
-        seq=payload.seq,
-        result_kind=payload.result_kind,
-        result_ref_project_id=payload.result_ref_project_id,
-        result_ref_sub_project_id=payload.result_ref_sub_project_id,
-        result_note=payload.result_note,
-        logic_note=payload.logic_note,
-    )
-    session.add(plan)
-    session.flush()
-    _write_detail(session, plan, payload.detail)
+    plan_id = ps.add_tuning_plan(session, draft.id, sub_project_id, payload)
     session.commit()
-    return {"tuning_plan_id": plan.id}
+    return {"tuning_plan_id": plan_id}
 
 
 @router.patch("/projects/{project_id}/planning/tuning-plans/{plan_id}", response_model=PlanningView)
@@ -252,14 +196,10 @@ def patch_tuning_plan(
     actor: UserAccount = Depends(get_actor),
 ):
     draft = vs.require_draft(session, C.SCOPE_PROJECT, project_id)
-    plan = session.get(TuningPlan, plan_id)
-    if plan is None or plan.revision_id != draft.id:
-        raise HTTPException(status_code=404, detail="调校策划行不存在")
-    for field in ("seq", "result_kind", "result_ref_project_id", "result_ref_sub_project_id", "result_note", "logic_note"):
-        value = getattr(payload, field)
-        if value is not None:
-            setattr(plan, field, value)
-    _write_detail(session, plan, payload.detail)
+    try:
+        ps.update_tuning_plan(session, draft.id, plan_id, payload)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     session.commit()
     return ps.get_planning_view(session, project_id, "draft")
 
@@ -272,18 +212,30 @@ def delete_tuning_plan(
     actor: UserAccount = Depends(get_actor),
 ):
     draft = vs.require_draft(session, C.SCOPE_PROJECT, project_id)
-    plan = session.get(TuningPlan, plan_id)
-    if plan is None or plan.revision_id != draft.id:
-        raise HTTPException(status_code=404, detail="调校策划行不存在")
-    session.delete(plan)
+    try:
+        ps.delete_tuning_plan(session, draft.id, plan_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     session.commit()
 
 
-# ------------------------------------------------------------------ 清单 / 节点
+# ------------------------------------------------------------------ 清单 / 节点（form_row：planning.checklist / planning.milestone）
 class ChecklistItemPatch(BaseModel):
     state: str | None = None
     ref_sub_project_id: str | None = None
     note: str | None = None
+
+
+def _require_checklist_draft(session: Session, checklist_id: str):
+    row = ps.find_checklist_row(session, checklist_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="清单不存在")
+    try:
+        project_id = ps.checklist_project_id(session, row)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    vs.require_draft(session, C.SCOPE_PROJECT, project_id)
+    return row
 
 
 @router.put("/planning/checklists/{checklist_id}/items/{item_code}")
@@ -294,27 +246,19 @@ def put_checklist_item(
     session: Session = Depends(session_dep),
     actor: UserAccount = Depends(get_actor),
 ):
-    checklist = session.get(Checklist, checklist_id)
-    if checklist is None:
-        raise HTTPException(status_code=404, detail="清单不存在")
-    vs.require_draft(session, C.SCOPE_PROJECT, _project_of_checklist(session, checklist))
-
-    item = session.execute(
-        select(ChecklistItem).where(
-            ChecklistItem.checklist_id == checklist_id, ChecklistItem.item_code == item_code
-        )
-    ).scalar_one_or_none()
-    if item is None:
-        item = ChecklistItem(id=new_id(), checklist_id=checklist_id, item_code=item_code)
-        session.add(item)
-    if payload.state is not None:
-        if payload.state not in C.CHECK_STATES:
-            raise HTTPException(status_code=400, detail="state 取值非法")
-        item.state = payload.state
-    item.ref_sub_project_id = payload.ref_sub_project_id
-    item.note = payload.note
+    _require_checklist_draft(session, checklist_id)
+    if payload.state is not None and payload.state not in C.CHECK_STATES:
+        raise HTTPException(status_code=400, detail="state 取值非法")
+    state = ps.update_checklist_item(
+        session,
+        checklist_id,
+        item_code,
+        state=payload.state,
+        ref_sub_project_id=payload.ref_sub_project_id,
+        note=payload.note,
+    )
     session.commit()
-    return {"checklist_id": checklist_id, "item_code": item_code, "state": item.state}
+    return {"checklist_id": checklist_id, "item_code": item_code, "state": state}
 
 
 @router.post("/planning/checklists/{checklist_id}/assume-same")
@@ -324,10 +268,7 @@ def assume_same(
     session: Session = Depends(session_dep),
     actor: UserAccount = Depends(get_actor),
 ):
-    checklist = session.get(Checklist, checklist_id)
-    if checklist is None:
-        raise HTTPException(status_code=404, detail="清单不存在")
-    vs.require_draft(session, C.SCOPE_PROJECT, _project_of_checklist(session, checklist))
+    _require_checklist_draft(session, checklist_id)
     ps.assume_same(session, checklist_id, payload.item_codes, payload.source_sub_project_id)
     session.commit()
     return {"checklist_id": checklist_id, "updated": len(payload.item_codes)}
@@ -349,33 +290,16 @@ def put_milestone(
     actor: UserAccount = Depends(get_actor),
 ):
     draft = vs.require_draft(session, C.SCOPE_PROJECT, project_id)
-    plan = session.execute(
-        select(MilestonePlan).where(
-            MilestonePlan.revision_id == draft.id, MilestonePlan.sub_project_id == sub_project_id
-        )
-    ).scalar_one_or_none()
-    if plan is None:
-        plan = MilestonePlan(id=new_id(), revision_id=draft.id, sub_project_id=sub_project_id)
-        session.add(plan)
-        session.flush()
-    item = session.execute(
-        select(MilestoneItem).where(MilestoneItem.plan_id == plan.id, MilestoneItem.node_code == node_code)
-    ).scalar_one_or_none()
-    if item is None:
-        item = MilestoneItem(id=new_id(), plan_id=plan.id, node_code=node_code)
-        session.add(item)
-    if payload.state is not None:
-        if payload.state not in {"date", "same", "na"}:
-            raise HTTPException(status_code=400, detail="state 取值非法")
-        item.state = payload.state
-    item.date_value = payload.date_value
-    item.ref_sub_project_id = payload.ref_sub_project_id
+    if payload.state is not None and payload.state not in {"date", "same", "na"}:
+        raise HTTPException(status_code=400, detail="state 取值非法")
+    state = ps.update_milestone(
+        session,
+        draft.id,
+        sub_project_id,
+        node_code,
+        state=payload.state,
+        date_value=payload.date_value,
+        ref_sub_project_id=payload.ref_sub_project_id,
+    )
     session.commit()
-    return {"node_code": node_code, "state": item.state}
-
-
-def _project_of_checklist(session: Session, checklist: Checklist) -> str:
-    sub = session.get(SubProject, checklist.sub_project_id)
-    if sub is None:
-        raise HTTPException(status_code=404, detail="子项目不存在")
-    return sub.project_id
+    return {"node_code": node_code, "state": state}

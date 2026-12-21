@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from app import constants as C
 from app.api.deps import get_actor, session_dep
-from app.models import PageNote, Revision, SubProject, UserAccount, new_id
+from app.models import Revision, SubProject, UserAccount
 from app.schemas import (
     CellBatchIn,
     NoteIn,
@@ -41,7 +41,7 @@ def put_cells(
     """批量 upsert 值：一格一条 (row, field, dim)，唯一约束保证幂等。"""
     rev = _require_draft(session, sub_project_id)
     try:
-        pv.write_cells(session, rev.id, C.SCOPE_SUB_TARGET, payload.items)
+        pv.write_cells(session, rev.id, payload.items, actor.id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     session.commit()
@@ -58,7 +58,7 @@ def put_sources(
 ):
     rev = _require_draft(session, sub_project_id)
     try:
-        pv.put_sources(session, rev.id, sub_project_id, sources)
+        pv.put_sources(session, rev.id, sources)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     session.commit()
@@ -122,17 +122,7 @@ def add_note(
     actor: UserAccount = Depends(get_actor),
 ):
     rev = _require_draft(session, sub_project_id)
-    note = PageNote(
-        id=new_id(),
-        revision_id=rev.id,
-        page_key=page_key,
-        panel_key=payload.panel_key,
-        row_id=payload.row_id,
-        note_type=payload.note_type,
-        content=payload.content,
-        attachment_id=payload.attachment_id,
-    )
-    session.add(note)
+    note = pv.add_note(session, rev.id, page_key, payload, actor.id)
     session.commit()
     return {"note_id": note.id}
 
@@ -141,7 +131,7 @@ def _require_draft(session: Session, sub_project_id: str) -> Revision:
     sub = session.get(SubProject, sub_project_id)
     if sub is None:
         raise HTTPException(status_code=404, detail="子项目不存在")
-    rev = vs.resolve_revision(session, C.SCOPE_SUB_TARGET, sub_project_id, "current")
+    rev = vs.resolve_revision(session, C.SCOPE_SUB_PROJECT, sub_project_id, "current")
     if rev is not None and rev.status != C.REV_DRAFT:
         raise HTTPException(status_code=409, detail="已发布版本不可修改，请先升版")
-    return rev or vs.require_draft(session, C.SCOPE_SUB_TARGET, sub_project_id, "current")
+    return rev or vs.require_draft(session, C.SCOPE_SUB_PROJECT, sub_project_id, "current")

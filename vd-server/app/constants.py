@@ -9,17 +9,38 @@ from __future__ import annotations
 # ---------------------------------------------------------------- 版本作用域
 SCOPE_PLATFORM = "platform"      # 平台开发：按平台一条版本轨，平台下 8 个页面共享
 SCOPE_PROJECT = "project"        # 开发策划：整页一条版本轨（主表 + 全部子项目）
-SCOPE_SUB_TARGET = "sub_target"  # 目标定义：按子项目一条版本轨
+SCOPE_SUB_PROJECT = "sub_project"  # 目标定义：按子项目一条版本轨
 
 SCOPE_LABELS = {
     SCOPE_PLATFORM: "平台开发",
     SCOPE_PROJECT: "开发策划",
-    SCOPE_SUB_TARGET: "目标定义",
+    SCOPE_SUB_PROJECT: "目标定义",
 }
 
 REV_DRAFT = "draft"
+REV_PENDING_REVIEW = "pending_review"  # 二期审批流用；一期只保留状态位与部分唯一索引
 REV_PUBLISHED = "published"
-REV_SUPERSEDED = "superseded"
+# 不再存 superseded：同一 scope 下 rev_no 最大的 published 即当前生效版，其余按 rev_no 视为历史版
+
+# ---------------------------------------------------------------- 逻辑域（form_value / form_row 的 form_key）
+# 页面只是视图配方：页面引用逻辑域，不按页面建表。
+DOMAIN_PROJECT_PROFILE = "project.profile"      # 开发策划 - 项目级 22 字段（sub_key=''）
+DOMAIN_SUB_PROJECT = "planning.sub_project"     # 子项目 - 前后悬架方案（sub_key=sub_project.id）
+DOMAIN_VEHICLE_PARAM = "planning.vehicle_param"  # 整车参数及配置（sub_key=sub_project.id）
+DOMAIN_TUNING = "planning.tuning"               # 调校策划行（form_row，sub_key=sub_project.id）
+DOMAIN_CHECKLIST = "planning.checklist"         # 工作阶段 / 进程管控清单（form_row）
+DOMAIN_MILESTONE = "planning.milestone"         # 项目节点（form_row，row_key=sub_project.id）
+DOMAIN_FILE = "planning.file"                   # 支撑文件（form_row）
+
+# ---------------------------------------------------------------- 品牌（常量，不建表）
+BRANDS = [
+    ("wangchao", "王朝"),
+    ("haiyang", "海洋"),
+    ("tengshi", "腾势"),
+    ("yangwang", "仰望"),
+    ("fangchengbao", "方程豹"),
+]
+BRAND_NAMES = dict(BRANDS)
 
 # ---------------------------------------------------------------- 目标面板
 PANEL_SUBJ_L1 = "subj_l1"

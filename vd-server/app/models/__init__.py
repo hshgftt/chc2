@@ -1,75 +1,42 @@
 from app.models.base import Base, TimestampMixin, new_id, utcnow
-from app.models.planning import (
-    Checklist,
-    ChecklistItem,
-    MilestoneItem,
-    MilestonePlan,
-    TuningPlan,
-    TuningPlanDamper,
-    TuningPlanSpringStabilizer,
-    TuningPlanSteering,
-    TuningPlanTire,
+from app.models.project import Attachment, Project, SubProject
+from app.models.refdata import Platform, UserAccount, VehicleRef
+from app.models.structure import StructureField, StructureModule, StructureRow
+from app.models.value import (
+    FormRow,
+    FormValue,
+    MetricValue,
+    Note,
+    VehiclePartChoice,
+    VehicleSource,
 )
-from app.models.project import (
-    Attachment,
-    PerfImprovement,
-    Project,
-    ProjectFile,
-    ProjectMember,
-    ProjectProfile,
-    SubProject,
-    SubProjectProfile,
-    VehicleParam,
-)
-from app.models.refdata import (
-    Brand,
-    Platform,
-    PlatformDamperType,
-    PlatformScheme,
-    UserAccount,
-    VehicleRef,
-)
-from app.models.structure import StructureField, StructureRow, StructureSnapshot
-from app.models.value import MetricValue, PageFormValue, PageNote, VehiclePartChoice, VehicleSource
-from app.models.versioning import Revision, RevisionRefPin
+from app.models.versioning import Revision, RevisionRef
 
 __all__ = [
     "Base",
     "TimestampMixin",
     "new_id",
     "utcnow",
-    "Brand",
+    # 基础实体
     "Platform",
-    "PlatformScheme",
-    "PlatformDamperType",
     "VehicleRef",
     "UserAccount",
-    "StructureSnapshot",
+    # 项目实体
+    "Project",
+    "SubProject",
+    "Attachment",
+    # 结构层
+    "StructureModule",
     "StructureRow",
     "StructureField",
+    # 版本层
+    "Revision",
+    "RevisionRef",
+    # 值层
     "MetricValue",
-    "PageFormValue",
+    "FormValue",
+    "FormRow",
     "VehicleSource",
     "VehiclePartChoice",
-    "PageNote",
-    "Revision",
-    "RevisionRefPin",
-    "Project",
-    "ProjectMember",
-    "SubProject",
-    "ProjectProfile",
-    "PerfImprovement",
-    "SubProjectProfile",
-    "VehicleParam",
-    "Attachment",
-    "ProjectFile",
-    "TuningPlan",
-    "TuningPlanDamper",
-    "TuningPlanSpringStabilizer",
-    "TuningPlanTire",
-    "TuningPlanSteering",
-    "Checklist",
-    "ChecklistItem",
-    "MilestonePlan",
-    "MilestoneItem",
+    "Note",
 ]

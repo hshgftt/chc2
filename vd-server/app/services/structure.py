@@ -1,26 +1,19 @@
-"""结构同步：外部 JSON → 快照 + 行 + 字段。
+"""结构同步：外部 JSON → 模块 + 行 + 字段（v2 不再存快照整包）。
 
 关键约束：
-- 快照原样存，解析结果可随时按 schemaVersion 重建；
-- 同步只覆盖 auto_label / auto_unit，本地改过的 label_zh / unit 和 source='local' 的字段不动；
+- 同步只覆盖 auto_label / auto_unit，本地覆盖（label_override / unit_override）不动；
+- 本地补录字段只存在本地（auto_label 为空），同步不会清掉它；
+- 悬架方案 / 动力总成方案 / 减振器类型 一律从 structure_row 派生，不另外建表；
 - 新增平台、新增方案、新增减振器类型、新增衬套/硬点行，一律不需要改代码或加表。
 """
 
 from __future__ import annotations
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app import constants as C
-from app.models import (
-    Platform,
-    PlatformDamperType,
-    PlatformScheme,
-    StructureField,
-    StructureRow,
-    StructureSnapshot,
-    new_id,
-)
+from app.models import Platform, StructureField, StructureModule, StructureRow, new_id
 from app.module_catalog import (
     MODULE_LABELS,
     MODULE_NAME_FIELDS,
@@ -35,20 +28,28 @@ def sync_platform_structure(session: Session, platform_id: str, data: dict) -> d
     if platform is None:
         raise LookupError("平台不存在")
 
-    snapshot = StructureSnapshot(
-        id=new_id(),
-        platform_id=platform_id,
-        schema_version=str(data.get("schemaVersion") or "unknown"),
-        payload=data,
-    )
-    session.add(snapshot)
-    session.flush()
-
+    schema_version = str(data.get("schemaVersion") or "1.0")
     detail = _pick_detail(data, platform)
     modules = (detail or {}).get("modules") or {}
 
     rows_written = 0
+    module_index = 0
     for module_key, module in modules.items():
+        module_index += 1
+        upsert_module(
+            session,
+            owner_key=platform_id,
+            platform_id=platform_id,
+            module_key=module_key,
+            module_name=MODULE_LABELS.get(module_key, module_key),
+            columns=[
+                {"key": key, "label": label, "unit": unit}
+                for key, label, unit in _catalog_fields(data, module_key)
+            ],
+            section_fields=list(MODULE_ROW_FIELDS.get(module_key, [])),
+            sort_no=module_index,
+        )
+
         row_fields = MODULE_ROW_FIELDS.get(module_key)
         for row in module.get("rows") or []:
             if not isinstance(row, dict):
@@ -77,32 +78,70 @@ def sync_platform_structure(session: Session, platform_id: str, data: dict) -> d
                         section_key=section_key,
                         row_key=row_key,
                         attrs=attrs,
-                        catalog_version=snapshot.schema_version,
+                        catalog_version=schema_version,
                         sort_no=rows_written,
                     )
                 )
             else:
                 existing.attrs = attrs
-                existing.catalog_version = snapshot.schema_version
+                existing.catalog_version = schema_version
                 existing.is_active = True
             rows_written += 1
 
         # 字段：优先用 moduleCatalog，没有就从行数据反推
         for field_key, label, unit in _catalog_fields(data, module_key):
-            _upsert_field(session, module_key, field_key, label or field_key, unit)
+            _upsert_field(session, platform_id, module_key, field_key, label or field_key, unit)
         for row in module.get("rows") or []:
             if isinstance(row, dict):
                 for field_key, label, unit in derive_field_keys(module_key, row):
-                    _upsert_field(session, module_key, field_key, label or field_key, unit)
+                    _upsert_field(session, platform_id, module_key, field_key, label or field_key, unit)
 
-    _sync_schemes(session, platform, modules)
     session.flush()
     return {
-        "snapshot_id": snapshot.id,
-        "schema_version": snapshot.schema_version,
+        "schema_version": schema_version,
         "modules": len(modules),
         "rows": rows_written,
     }
+
+
+def upsert_module(
+    session: Session,
+    owner_key: str,
+    platform_id: str | None,
+    module_key: str,
+    module_name: str | None = None,
+    columns: list | None = None,
+    section_fields: list | None = None,
+    group_keys: list | None = None,
+    meta: dict | None = None,
+    sort_no: int = 0,
+) -> StructureModule:
+    module = session.execute(
+        select(StructureModule).where(
+            StructureModule.owner_key == owner_key, StructureModule.module_key == module_key
+        )
+    ).scalar_one_or_none()
+    if module is None:
+        module = StructureModule(
+            id=new_id(),
+            owner_key=owner_key,
+            platform_id=platform_id,
+            module_key=module_key,
+            sort_no=sort_no,
+        )
+        session.add(module)
+        session.flush()
+    module.module_name = module_name or module.module_name or MODULE_LABELS.get(module_key, module_key)
+    if columns is not None:
+        module.columns = columns
+    if section_fields is not None:
+        module.section_fields = section_fields
+    if group_keys is not None:
+        module.group_keys = group_keys
+    if meta is not None:
+        module.meta = meta
+    module.sort_no = sort_no
+    return module
 
 
 def _pick_detail(data: dict, platform: Platform) -> dict | None:
@@ -113,7 +152,7 @@ def _pick_detail(data: dict, platform: Platform) -> dict | None:
             return detail
     if len(details) == 1:
         return next(iter(details.values()))
-    for key, detail in details.items():
+    for _key, detail in details.items():
         if detail.get("platformName") == platform.name:
             return detail
     return None
@@ -149,43 +188,54 @@ def _catalog_fields(data: dict, module_key: str):
 
 def _upsert_field(
     session: Session,
+    owner_key: str,
     module_key: str,
     field_key: str,
-    label: str,
+    label: str | None,
     unit: str | None,
     *,
     value_type: str = "number",
     direction: str | None = None,
-    source: str = "external",
+    local: bool = False,
 ) -> StructureField:
     existing = session.execute(
         select(StructureField).where(
-            StructureField.module_key == module_key, StructureField.field_key == field_key
+            StructureField.owner_key == owner_key,
+            StructureField.module_key == module_key,
+            StructureField.field_key == field_key,
         )
     ).scalar_one_or_none()
     if existing is None:
         max_sort = session.execute(
-            select(StructureField.sort_no)
-            .where(StructureField.module_key == module_key)
-            .order_by(StructureField.sort_no.desc())
-            .limit(1)
-        ).scalar_one_or_none() or 0
+            select(func.max(StructureField.sort_no)).where(
+                StructureField.owner_key == owner_key, StructureField.module_key == module_key
+            )
+        ).scalar_one_or_none()
         field = StructureField(
             id=new_id(),
+            owner_key=owner_key,
             module_key=module_key,
             field_key=field_key,
-            auto_label=label if source != "local" else None,
-            auto_unit=unit if source != "local" else None,
-            label_zh=label if source == "local" else None,
-            unit=unit if source == "local" else None,
+            auto_label=None if local else label,
+            auto_unit=None if local else unit,
+            label_override=label if local else None,
+            unit_override=unit if local else None,
             value_type=value_type,
             direction=direction,
-            source=source,
-            sort_no=max_sort + 10,
+            sort_no=(max_sort if max_sort is not None else -1) + 10,
         )
         session.add(field)
         session.flush()
         return field
+
+    if local:
+        existing.label_override = label
+        if unit is not None:
+            existing.unit_override = unit
+        existing.value_type = value_type
+        existing.direction = direction or existing.direction
+        existing.is_active = True
+        return existing
 
     # 只刷新接口基线，本地覆盖值保持
     existing.auto_label = label or existing.auto_label
@@ -202,30 +252,32 @@ def register_local_field(
     unit: str | None = None,
     value_type: str = "number",
     direction: str | None = None,
+    owner_key: str | None = None,
 ) -> StructureField:
-    """本地补录字段：接口不认识，同步时不会被清掉。"""
+    """本地补录字段：接口不认识（auto_label 为空），同步时不会被清掉。"""
     existing = session.execute(
         select(StructureField).where(
             StructureField.module_key == module_key, StructureField.field_key == field_key
         )
-    ).scalar_one_or_none()
-    if existing is not None:
-        existing.label_zh = label
-        existing.unit = unit or existing.unit
+    ).scalars().first()
+    if existing is not None and owner_key is None:
+        existing.label_override = label
+        if unit is not None:
+            existing.unit_override = unit
         existing.value_type = value_type
         existing.direction = direction or existing.direction
-        existing.source = "local"
         existing.is_active = True
         return existing
     return _upsert_field(
         session,
+        owner_key or C.SYSTEM_OWNER_KEY,
         module_key,
         field_key,
         label,
         unit,
         value_type=value_type,
         direction=direction,
-        source="local",
+        local=True,
     )
 
 
@@ -238,19 +290,21 @@ def update_field_override(
     unit: str | None = None,
     direction: str | None = None,
     is_active: bool | None = None,
+    owner_key: str | None = None,
 ) -> StructureField:
     """改显示名/单位/方向/启停。改了就算本地覆盖，后续同步不覆盖它。"""
-    field = session.execute(
-        select(StructureField).where(
-            StructureField.module_key == module_key, StructureField.field_key == field_key
-        )
-    ).scalar_one_or_none()
+    stmt = select(StructureField).where(
+        StructureField.module_key == module_key, StructureField.field_key == field_key
+    )
+    if owner_key is not None:
+        stmt = stmt.where(StructureField.owner_key == owner_key)
+    field = session.execute(stmt.limit(1)).scalar_one_or_none()
     if field is None:
         raise LookupError("字段不存在")
     if label is not None:
-        field.label_zh = label
+        field.label_override = label
     if unit is not None:
-        field.unit = unit
+        field.unit_override = unit
     if direction is not None:
         field.direction = direction
     if is_active is not None:
@@ -258,67 +312,15 @@ def update_field_override(
     return field
 
 
-def list_fields(session: Session, module_key: str) -> list[StructureField]:
-    return list(
-        session.execute(
-            select(StructureField)
-            .where(StructureField.module_key == module_key)
-            .order_by(StructureField.sort_no)
-        ).scalars()
-    )
+def list_fields(session: Session, module_key: str, owner_key: str | None = None) -> list[StructureField]:
+    stmt = select(StructureField).where(StructureField.module_key == module_key)
+    if owner_key is not None:
+        stmt = stmt.where(StructureField.owner_key == owner_key)
+    return list(session.execute(stmt.order_by(StructureField.sort_no, StructureField.id)).scalars())
 
 
 def module_label(module_key: str) -> str:
     return MODULE_LABELS.get(module_key, module_key)
-
-
-def _sync_schemes(session: Session, platform: Platform, modules: dict) -> None:
-    """悬架/动力总成方案、减振器类型从结构行同步，作为项目里可选的维度。"""
-    for module_key, domain in (("suspension", "suspension"), ("powertrain", "powertrain")):
-        for row in (modules.get(module_key) or {}).get("rows") or []:
-            if not isinstance(row, dict):
-                continue
-            category = row.get("category") or ""
-            scheme_name = row.get("suspensionScheme") or row.get("ptName") or ""
-            scheme_type = row.get("suspensionType") or row.get("ptType")
-            if not category or not scheme_name:
-                continue
-            exists = session.execute(
-                select(PlatformScheme).where(
-                    PlatformScheme.platform_id == platform.id,
-                    PlatformScheme.domain == domain,
-                    PlatformScheme.category == category,
-                    PlatformScheme.scheme_type == scheme_type,
-                    PlatformScheme.scheme_name == scheme_name,
-                )
-            ).scalar_one_or_none()
-            if exists is None:
-                session.add(
-                    PlatformScheme(
-                        id=new_id(),
-                        platform_id=platform.id,
-                        domain=domain,
-                        category=category,
-                        scheme_type=scheme_type,
-                        scheme_name=scheme_name,
-                        track_width_text=row.get("trackWidth"),
-                    )
-                )
-
-    for row in (modules.get("damper") or {}).get("rows") or []:
-        if not isinstance(row, dict):
-            continue
-        damper_type = row.get("damperType")
-        if not damper_type:
-            continue
-        exists = session.execute(
-            select(PlatformDamperType).where(
-                PlatformDamperType.platform_id == platform.id, PlatformDamperType.damper_type == damper_type
-            )
-        ).scalar_one_or_none()
-        if exists is None:
-            session.add(PlatformDamperType(id=new_id(), platform_id=platform.id, damper_type=damper_type))
-    session.flush()
 
 
 def field_category(module_key: str) -> str:
@@ -326,12 +328,103 @@ def field_category(module_key: str) -> str:
     return MODULE_LABELS.get(module_key, module_key)
 
 
-# 兼容旧引用
+# ------------------------------------------------------------------ 从结构行派生方案（不建表）
+def derive_schemes(
+    session: Session,
+    platform_id: str,
+    domain: str | None = None,
+    category: str | None = None,
+) -> list[dict]:
+    """悬架 / 动力总成方案 = structure_row(suspension / powertrain) 的派生视图。"""
+    rows = list(
+        session.execute(
+            select(StructureRow)
+            .where(
+                StructureRow.owner_key == platform_id,
+                StructureRow.module_key.in_(("suspension", "powertrain")),
+                StructureRow.is_active.is_(True),
+            )
+            .order_by(StructureRow.sort_no)
+        ).scalars()
+    )
+    result: list[dict] = []
+    for row in rows:
+        attrs = row.attrs or {}
+        row_domain = "suspension" if row.module_key == "suspension" else "powertrain"
+        row_category = attrs.get("category") or ""
+        if row_domain == "suspension":
+            scheme_name = attrs.get("suspensionScheme") or ""
+            scheme_type = attrs.get("suspensionType")
+            track_width = attrs.get("trackWidth")
+        else:
+            scheme_name = attrs.get("ptName") or ""
+            scheme_type = attrs.get("ptType")
+            track_width = None
+        if not row_category or not scheme_name:
+            continue
+        if domain and row_domain != domain:
+            continue
+        if category and row_category != category:
+            continue
+        result.append(
+            {
+                "id": row.id,
+                "domain": row_domain,
+                "category": row_category,
+                "scheme_type": scheme_type,
+                "scheme_name": scheme_name,
+                "track_width_text": str(track_width) if track_width is not None and track_width != "" else None,
+            }
+        )
+    return result
+
+
+def derive_damper_types(session: Session, platform_id: str) -> list[str]:
+    rows = session.execute(
+        select(StructureRow)
+        .where(
+            StructureRow.owner_key == platform_id,
+            StructureRow.module_key == "damper",
+            StructureRow.is_active.is_(True),
+        )
+        .order_by(StructureRow.sort_no)
+    ).scalars()
+    names: list[str] = []
+    for row in rows:
+        damper_type = (row.attrs or {}).get("damperType")
+        if damper_type and damper_type not in names:
+            names.append(damper_type)
+    return names
+
+
+def platform_scheme_text(session: Session, platform_id: str) -> str:
+    """平台方案 = 悬架方案 + 动力总成方案 的组合文本（派生，不落库）。"""
+    schemes = derive_schemes(session, platform_id)
+    if not schemes:
+        return ""
+    suspension = [
+        f"{s['category']} {s['scheme_name']}" + (f"（轮距 {s['track_width_text']}）" if s["track_width_text"] else "")
+        for s in schemes
+        if s["domain"] == "suspension"
+    ]
+    powertrain = [f"{s['category']} {s['scheme_name']}" for s in schemes if s["domain"] == "powertrain"]
+    parts = []
+    if suspension:
+        parts.append("悬架：" + "；".join(suspension))
+    if powertrain:
+        parts.append("动力总成：" + "；".join(powertrain))
+    return "\n".join(parts)
+
+
 __all__ = [
     "sync_platform_structure",
+    "upsert_module",
     "register_local_field",
     "update_field_override",
     "list_fields",
     "module_label",
+    "derive_schemes",
+    "derive_damper_types",
+    "platform_scheme_text",
     "MODULE_NAME_FIELDS",
 ]

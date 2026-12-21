@@ -16,7 +16,8 @@ from app import constants as C
 TARGET_DEFINITION = {
     "page_key": "target-definition",
     "title": "目标定义",
-    "scope": C.SCOPE_SUB_TARGET,
+    "scope": C.SCOPE_SUB_PROJECT,
+    "domains": ["target.definition"],
     "panels": [
         {
             "key": "vehicle_style",
@@ -80,7 +81,8 @@ TARGET_DEFINITION = {
 PLATFORM_MODULES = {
     "page_key": "platform-modules",
     "title": "平台模块（结构驱动）",
-    "scope": C.SCOPE_SUB_TARGET,
+    "scope": C.SCOPE_SUB_PROJECT,
+    "domains": ["target.modules"],
     "panels": [
         {
             "key": "bushing",
@@ -127,12 +129,21 @@ VIEWS = {
 # 平台下 8 个页面共用一条平台版本轨。页面配方只描述"摆什么、能不能填"，
 # 字段清单写在字段元数据里（form 面板），指标行来自结构层，都不进表结构。
 
-def _form_panel(key: str, label: str, section_key: str, fields: list[dict], hint: str | None = None) -> dict:
+def _form_panel(
+    key: str,
+    label: str,
+    section_key: str,
+    fields: list[dict],
+    hint: str | None = None,
+    form_key: str | None = None,
+) -> dict:
+    """表单面板：form_key 是值层逻辑域（form_value 的 form_key），与页面解耦。"""
     return {
         "key": key,
         "label": label,
         "layout": C.LAYOUT_FORM,
         "section_key": section_key,
+        "form_key": form_key or f"platform.{key}",
         "form_fields": fields,
         "hint": hint,
     }
@@ -155,6 +166,8 @@ PLATFORM_BASIC = {
     "title": "基本信息",
     "scope": C.SCOPE_PLATFORM,
     "own_sources": True,
+    "domains": ["platform.basic"],
+    "upgrade_only": True,
     "panels": [
         _form_panel(
             "nodes",
@@ -162,12 +175,14 @@ PLATFORM_BASIC = {
             "nodes",
             [_text(code, name, form="date") for code, name in C.PLATFORM_NODES],
             hint="平台晋阶节点。信息变更只能升版，不能直接改。",
+            form_key="platform.basic",
         ),
         _form_panel(
             "team",
             "开发团队",
             "team",
             [_text(code, name) for code, name in C.PLATFORM_TEAM_ROLES],
+            form_key="platform.basic",
         ),
         _form_panel(
             "input",
@@ -183,6 +198,7 @@ PLATFORM_BASIC = {
                 _text("principle_comfort", "舒适性能设计原则", form="textarea"),
             ],
             hint="平台方案由悬架方案与动力总成方案自动生成；三项原则会据此生成基础/拓展性能仿真方案。",
+            form_key="platform.basic",
         ),
         {
             "key": "sources",
@@ -219,6 +235,7 @@ PLATFORM_TARGET = {
     "title": "平台目标",
     "scope": C.SCOPE_PLATFORM,
     "own_sources": True,
+    "domains": ["platform.target.position", "platform.target.vehicle_basic", "target.platform.metrics"],
     "panels": [
         _form_panel(
             "position",
@@ -230,11 +247,14 @@ PLATFORM_TARGET = {
                 _text("target_principle", "目标定义原则", form="textarea", placeholder="基于平台设定原则与减振器方案确定目标口径"),
             ],
             hint="目标由「平台设定原则 + 减振器方案」自动生成；填入后自动判断竞争力。",
+            form_key="platform.target.position",
         ),
         {
             "key": "vehicle_basic",
             "label": "车辆基本信息（平台方案 vs 竞品）",
             "layout": C.LAYOUT_VEHICLE_COMPARE,
+            "form_key": "platform.target.vehicle_basic",
+            "form_section": "vehicle_basic",
             "roles": [C.ROLE_PLATFORM, C.ROLE_BASE, C.ROLE_CORE, C.ROLE_MARKET, C.ROLE_OTHER],
             "compare_metrics": [
                 {"key": "wheelbase", "label": "轴距", "unit": "mm", "better": "none"},
@@ -323,6 +343,7 @@ PLATFORM_SYSTEM_PARTS = {
     "title": "系统&零部件性能目标",
     "scope": C.SCOPE_PLATFORM,
     "own_sources": True,
+    "domains": ["platform.system_parts"],
     "panels": [
         _parts_panel("kc", "悬架K&C特性"),
         _parts_panel("rigidModal", "刚体模态"),
@@ -350,7 +371,7 @@ def _sim_panel(key: str, label: str, section_key: str, extra: list[dict] | None 
         _text("result", "仿真结果导入", form="textarea", placeholder="Adams 结果处理后填入；接接口后走上传解析"),
         _text("verdict", "合规性判断", form="textarea", placeholder="超限项与结论"),
     ]
-    return _form_panel(key, label, section_key, fields + (extra or []))
+    return _form_panel(key, label, section_key, fields + (extra or []), form_key=f"platform.sim.{key}")
 
 
 PLATFORM_SIM_BASIC = {
@@ -358,6 +379,7 @@ PLATFORM_SIM_BASIC = {
     "title": "基础性能仿真设计",
     "scope": C.SCOPE_PLATFORM,
     "own_sources": False,
+    "domains": [f"platform.sim.{key}" for key, _label in C.SIM_BASIC_GROUPS],
     "panels": [
         _sim_panel(key, label, key) for key, label in C.SIM_BASIC_GROUPS
     ],
@@ -368,6 +390,7 @@ PLATFORM_SIM_EXT = {
     "title": "拓展性能仿真设计",
     "scope": C.SCOPE_PLATFORM,
     "own_sources": False,
+    "domains": [f"platform.sim.{key}" for key, _label in C.SIM_EXT_GROUPS],
     "panels": [
         _sim_panel(key, label, key) for key, label in C.SIM_EXT_GROUPS
     ],
@@ -378,6 +401,7 @@ PLATFORM_VIRTUAL_TUNING = {
     "title": "虚拟调校",
     "scope": C.SCOPE_PLATFORM,
     "own_sources": False,
+    "domains": [],
     "panels": [
         {
             "key": "virtual_tuning",
@@ -393,6 +417,7 @@ PLATFORM_REAL_VEHICLE = {
     "title": "实车验证",
     "scope": C.SCOPE_PLATFORM,
     "own_sources": False,
+    "domains": [],
     "panels": [
         {
             "key": "real_vehicle",
@@ -408,6 +433,7 @@ PLATFORM_DOCS = {
     "title": "体系文件",
     "scope": C.SCOPE_PLATFORM,
     "own_sources": False,
+    "domains": [],
     "panels": [
         {
             "key": "docs",
@@ -438,6 +464,20 @@ def get_view(page_key: str) -> dict:
     if page_key not in VIEWS:
         raise LookupError(f"未定义的页面: {page_key}")
     return VIEWS[page_key]
+
+
+def form_key_for(page_key: str, section_key: str | None) -> str:
+    """把前端按 (page_key, section_key) 提交的表单翻译成值层逻辑域 form_key。"""
+    section = section_key or ""
+    view = VIEWS.get(page_key)
+    if view is not None:
+        for panel in view["panels"]:
+            layout = panel.get("layout")
+            if layout == C.LAYOUT_FORM and (panel.get("section_key") or "") == section:
+                return panel.get("form_key") or f"{page_key}.{panel['key']}"
+            if layout == C.LAYOUT_VEHICLE_COMPARE and section == (panel.get("form_section") or "vehicle_basic"):
+                return panel.get("form_key") or f"{page_key}.{panel['key']}"
+    return f"{page_key}.{section}" if section else page_key
 
 
 def expand_columns(panel: dict, sources: list[dict]) -> list[dict]:

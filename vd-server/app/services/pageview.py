@@ -1,14 +1,16 @@
-"""页面装配：视图常量 + 结构行 + 值表 → 一个可直接渲染的 payload。
+"""页面装配：视图常量 + 结构行 + 值表 → 一个可直接渲染的 payload（v2 值层）。
 
 同一套代码服务两种面板：
 - metric_by_dim：行=体系常量指标，列=维度（目标定义的主客观表）
 - field_by_dim：行=平台结构实例（衬套/硬点…），列=字段×维度（平台模块）
 
-页面换布局只改 views.py；指标增减只改结构层数据；两者都不动数据库。
+页面换布局只改 views.py；指标增减只改结构层数据；表单内容落 form_value / form_row；
+两者都不动数据库。
 """
 
 from __future__ import annotations
 
+import copy
 from decimal import Decimal
 
 from sqlalchemy import select
@@ -16,23 +18,17 @@ from sqlalchemy.orm import Session
 
 from app import constants as C
 from app.models import (
-    Brand,
+    FormRow,
+    FormValue,
     MetricValue,
-    MilestoneItem,
-    MilestonePlan,
-    PageFormValue,
-    PageNote,
+    Note,
     Platform,
-    PlatformScheme,
     Project,
-    ProjectProfile,
     Revision,
-    RevisionRefPin,
+    RevisionRef,
     StructureField,
     StructureRow,
     SubProject,
-    SubProjectProfile,
-    VehicleParam,
     VehiclePartChoice,
     VehicleRef,
     VehicleSource,
@@ -48,10 +44,12 @@ from app.schemas import (
     RowOut,
     SourceIn,
 )
+from app.services import formstore as fs
+from app.services import structure as st
 from app.services import verdict as vd
 from app.services import versioning as vs
 from app.services.planning import revision_out
-from app.views import expand_columns, get_view
+from app.views import expand_columns, form_key_for, get_view
 
 
 def _dec(value: float | None) -> Decimal | None:
@@ -84,35 +82,51 @@ def build_page(
     if sub is None:
         raise LookupError("子项目不存在")
 
-    rev = vs.resolve_revision(session, C.SCOPE_SUB_TARGET, sub_project_id, revision or "current")
+    rev = vs.resolve_revision(session, C.SCOPE_SUB_PROJECT, sub_project_id, revision or "current")
     if rev is None:
-        rev = vs.require_draft(session, C.SCOPE_SUB_TARGET, sub_project_id, "current")
+        rev = vs.require_draft(session, C.SCOPE_SUB_PROJECT, sub_project_id, "current")
 
-    sources = _load_sources(session, rev.id, sub_project_id)
-    pin = session.get(RevisionRefPin, rev.id)
-    effective_ref = ref_revision or (pin.ref_revision_id if pin else None)
-    if effective_ref is None:
-        published = vs.latest_published(session, C.SCOPE_PROJECT, sub.project_id)
-        effective_ref = published.id if published else None
+    sources = _load_sources(session, rev.id)
+    ref_row = vs.find_ref(session, rev.id, C.SCOPE_PROJECT, sub.project_id) or vs.find_ref(
+        session, rev.id, C.SCOPE_PROJECT
+    )
+    pinned = bool(ref_row is not None and ref_row.mode == vs.REF_PINNED and ref_row.ref_revision_id)
+    published_project = vs.latest_published(session, C.SCOPE_PROJECT, sub.project_id)
+    if ref_revision:
+        effective_ref = ref_revision
+    elif pinned:
+        effective_ref = ref_row.ref_revision_id
+    else:
+        effective_ref = published_project.id if published_project else None
+
+    stale = bool(
+        not pinned
+        and ref_row is not None
+        and ref_row.last_seen_revision_id
+        and published_project is not None
+        and published_project.id != ref_row.last_seen_revision_id
+    )
 
     panels = [
         _build_panel(session, view, panel, sub, rev, sources)
         for panel in view["panels"]
     ]
 
+    ref_pin = None
+    if effective_ref:
+        ref_rev = session.get(Revision, effective_ref)
+        ref_pin = {
+            "revision_id": effective_ref,
+            "rev_no": ref_rev.rev_no if ref_rev else None,
+            "pinned": pinned,
+            "stale": stale,
+        }
+
     return PageView(
         page_key=view["page_key"],
         title=view["title"],
         revision=revision_out(rev, editable=True),
-        ref_pin=(
-            {
-                "revision_id": effective_ref,
-                "rev_no": (session.get(Revision, effective_ref).rev_no if effective_ref else None),
-                "pinned": pin is not None,
-            }
-            if effective_ref
-            else None
-        ),
+        ref_pin=ref_pin,
         sub_project={"id": sub.id, "name": sub.name, "project_id": sub.project_id, "platform_id": sub.platform_id},
         sources=_sources_payload(sources),
         project_derived=_project_derived(session, sub, effective_ref),
@@ -167,7 +181,7 @@ def _build_value_panel(
         owner_key = C.SYSTEM_OWNER_KEY
 
     rows = _load_rows(session, owner_key, panel["module_key"])
-    fields = _panel_fields(session, panel["module_key"], is_system)
+    fields = _panel_fields(session, owner_key, panel["module_key"], is_system)
     values = _load_values(session, rev.id, [r.id for r in rows])
 
     column_by_dim = {c.dim_key: c for c in columns}
@@ -261,13 +275,17 @@ def _load_rows(session: Session, owner_key: str, module_key: str) -> list[Struct
     )
 
 
-def _panel_fields(session: Session, module_key: str, is_system: bool) -> list[FieldOut]:
+def _panel_fields(session: Session, owner_key: str, module_key: str, is_system: bool) -> list[FieldOut]:
     if is_system:
         # 体系常量行只有一个可填值；单位/方向挂在行上
         return [FieldOut(field_key=C.FIELD_TARGET, label="目标值", sort_no=0, direction=None)]
     rows = session.execute(
         select(StructureField)
-        .where(StructureField.module_key == module_key, StructureField.is_active.is_(True))
+        .where(
+            StructureField.owner_key == owner_key,
+            StructureField.module_key == module_key,
+            StructureField.is_active.is_(True),
+        )
         .order_by(StructureField.sort_no)
     ).scalars()
     return [
@@ -297,17 +315,12 @@ def _load_values(session: Session, revision_id: str, row_ids: list[str]) -> dict
     return result
 
 
-def _load_sources(session: Session, revision_id: str, sub_project_id: str | None = None) -> list[dict]:
-    """按版本取车型来源。sub_project_id 传 None = 平台级来源（平台开发 8 个页面共用）。"""
-    scope_cond = (
-        VehicleSource.sub_project_id.is_(None)
-        if sub_project_id is None
-        else VehicleSource.sub_project_id == sub_project_id
-    )
+def _load_sources(session: Session, revision_id: str) -> list[dict]:
+    """按版本取车型来源：平台级来源挂在平台 revision，子项目级挂在子项目 revision，按 revision 自然隔离。"""
     rows = list(
         session.execute(
             select(VehicleSource)
-            .where(VehicleSource.revision_id == revision_id, scope_cond)
+            .where(VehicleSource.revision_id == revision_id)
             .order_by(VehicleSource.role, VehicleSource.seq)
         ).scalars()
     )
@@ -353,45 +366,44 @@ def _sources_payload(sources: list[dict]) -> dict:
 
 
 def _project_derived(session: Session, sub: SubProject, ref_revision_id: str | None) -> dict:
-    """本项目列的只读派生值：来自开发策划，页面只展示不回写。"""
+    """本项目列的只读派生值：来自开发策划（planning.vehicle_param / planning.sub_project）。"""
     if not ref_revision_id:
         return {}
-    param = session.execute(
-        select(VehicleParam).where(
-            VehicleParam.revision_id == ref_revision_id, VehicleParam.sub_project_id == sub.id
-        )
-    ).scalar_one_or_none()
-    profile = session.execute(
-        select(SubProjectProfile).where(
-            SubProjectProfile.revision_id == ref_revision_id, SubProjectProfile.sub_project_id == sub.id
-        )
-    ).scalar_one_or_none()
-    if param is None:
+    param = fs.get_form_values(session, ref_revision_id, C.DOMAIN_VEHICLE_PARAM, sub.id)
+    if not param:
         return {}
+    sub_profile = fs.get_form_values(session, ref_revision_id, C.DOMAIN_SUB_PROJECT, sub.id)
+
+    def num(key: str) -> float | None:
+        return fs.decode_num(param.get(key))
+
     return {
-        "wheelbase_mm": float(param.wheelbase_mm) if param.wheelbase_mm is not None else None,
-        "track_width_text": param.track_width_text,
-        "front_axle_load_half_kg": float(param.front_axle_load_half_kg) if param.front_axle_load_half_kg else None,
-        "rear_axle_load_half_kg": float(param.rear_axle_load_half_kg) if param.rear_axle_load_half_kg else None,
-        "design_mass_half_kg": float(param.design_mass_half_kg) if param.design_mass_half_kg else None,
-        "front_axle_ratio_pct": float(param.front_axle_ratio_pct) if param.front_axle_ratio_pct else None,
-        "cg_height_mm": float(param.cg_height_mm) if param.cg_height_mm else None,
-        "cg_y_mm": float(param.cg_y_mm) if param.cg_y_mm else None,
-        "front_scheme_id": profile.front_scheme_id if profile else None,
-        "rear_scheme_id": profile.rear_scheme_id if profile else None,
+        "wheelbase_mm": num("wheelbase_mm"),
+        "track_width_text": fs.decode_text(param.get("track_width_text")),
+        "front_axle_load_half_kg": num("front_axle_load_half_kg"),
+        "rear_axle_load_half_kg": num("rear_axle_load_half_kg"),
+        "design_mass_half_kg": num("design_mass_half_kg"),
+        "front_axle_ratio_pct": num("front_axle_ratio_pct"),
+        "cg_height_mm": num("cg_height_mm"),
+        "cg_y_mm": num("cg_y_mm"),
+        "front_scheme_id": fs.decode_text(sub_profile.get("front_scheme_id")),
+        "rear_scheme_id": fs.decode_text(sub_profile.get("rear_scheme_id")),
     }
 
 
 def _load_notes(session: Session, revision_id: str, page_key: str) -> list[dict]:
+    prefix = f"{page_key}."
     rows = session.execute(
-        select(PageNote).where(PageNote.revision_id == revision_id, PageNote.page_key == page_key)
+        select(Note)
+        .where(Note.revision_id == revision_id, Note.note_key.like(f"{prefix}%"))
+        .order_by(Note.note_key, Note.row_key)
     ).scalars()
     return [
         {
             "id": n.id,
-            "note_type": n.note_type,
-            "panel_key": n.panel_key,
-            "row_id": n.row_id,
+            "note_type": n.note_key[len(prefix):],
+            "panel_key": None,
+            "row_id": n.row_key or None,
             "content": n.content,
             "attachment_id": n.attachment_id,
         }
@@ -399,8 +411,31 @@ def _load_notes(session: Session, revision_id: str, page_key: str) -> list[dict]
     ]
 
 
+def add_note(session: Session, revision_id: str, page_key: str, payload, actor_id: str | None = None) -> Note:
+    """备注落 note 表：note_key = 页面 + 备注类型，row_key = 行 id（可空）。同键覆盖。"""
+    note_key = f"{page_key}.{payload.note_type or 'summary'}"
+    row_key = payload.row_id or ""
+    note = session.execute(
+        select(Note).where(
+            Note.revision_id == revision_id, Note.note_key == note_key, Note.row_key == row_key
+        )
+    ).scalar_one_or_none()
+    if note is None:
+        note = Note(id=new_id(), revision_id=revision_id, note_key=note_key, row_key=row_key)
+        session.add(note)
+    else:
+        note.version = (note.version or 1) + 1
+    note.content = payload.content
+    note.attachment_id = payload.attachment_id
+    note.updated_by = actor_id
+    session.flush()
+    return note
+
+
 # ------------------------------------------------------------------ 写
-def write_cells(session: Session, revision_id: str, scope_type: str, items: list[CellIn]) -> int:
+def write_cells(
+    session: Session, revision_id: str, items: list[CellIn], actor_id: str | None = None
+) -> int:
     row_ids = {i.row_id for i in items}
     valid_rows = set(
         session.execute(select(StructureRow.id).where(StructureRow.id.in_(row_ids))).scalars()
@@ -422,29 +457,26 @@ def write_cells(session: Session, revision_id: str, scope_type: str, items: list
             value = MetricValue(
                 id=new_id(),
                 revision_id=revision_id,
-                scope_type=scope_type,
                 row_id=item.row_id,
                 field_key=item.field_key,
                 dim_key=item.dim_key,
             )
             session.add(value)
+        else:
+            value.version = (value.version or 1) + 1
         value.value_form = item.value_form
         value.num_min = _dec(item.num_min)
         value.num_max = _dec(item.num_max)
         value.text_value = item.text_value
+        value.updated_by = actor_id
     session.flush()
     return len(items)
 
 
-def put_sources(session: Session, revision_id: str, sub_project_id: str | None, sources: list[SourceIn]) -> None:
-    """整体替换车型来源。列是视图常量算出来的，删一台车不会留空列。"""
-    scope_cond = (
-        VehicleSource.sub_project_id.is_(None)
-        if sub_project_id is None
-        else VehicleSource.sub_project_id == sub_project_id
-    )
+def put_sources(session: Session, revision_id: str, sources: list[SourceIn]) -> None:
+    """整体替换车型来源（按 revision 隔离）。列是视图常量算出来的，删一台车不会留空列。"""
     for row in session.execute(
-        select(VehicleSource).where(VehicleSource.revision_id == revision_id, scope_cond)
+        select(VehicleSource).where(VehicleSource.revision_id == revision_id)
     ).scalars():
         session.delete(row)
     session.flush()
@@ -459,7 +491,6 @@ def put_sources(session: Session, revision_id: str, sub_project_id: str | None, 
             VehicleSource(
                 id=new_id(),
                 revision_id=revision_id,
-                sub_project_id=sub_project_id,
                 role=src.role,
                 seq=src.seq,
                 vehicle_id=src.vehicle_id,
@@ -509,12 +540,13 @@ def apply_bds(
             value = MetricValue(
                 id=new_id(),
                 revision_id=revision_id,
-                scope_type=C.SCOPE_SUB_TARGET,
                 row_id=row.id,
                 field_key=C.FIELD_TARGET,
                 dim_key=C.DIM_PROJECT,
             )
             session.add(value)
+        else:
+            value.version = (value.version or 1) + 1
         value.value_form = payload["value_form"]
         value.num_min = _dec(payload["num_min"])
         value.num_max = _dec(payload["num_max"])
@@ -524,56 +556,56 @@ def apply_bds(
     return {"updated": updated, "preview": computed}
 
 
-def pin_reference(session: Session, revision_id: str, ref_revision_id: str | None) -> RevisionRefPin | None:
+def pin_reference(session: Session, revision_id: str, ref_revision_id: str | None) -> RevisionRef | None:
     """钉住上游开发策划的某一版；传 None 表示取消钉住，回到「跟随最新已发布」。
 
     只允许钉开发策划（scope=project）的已发布版本：草稿还在变，钉它等于钉了个
     随时会被改写的快照，需求里"引用"指的就是归档版。
     """
-    pin = session.get(RevisionRefPin, revision_id)
+    existing = vs.find_ref(session, revision_id, C.SCOPE_PROJECT)
     if ref_revision_id is None:
-        if pin is not None:
-            session.delete(pin)
+        if existing is not None:
+            if existing.ref_revision_id:
+                existing.last_seen_revision_id = existing.ref_revision_id
+            existing.mode = vs.REF_FOLLOW_LATEST
+            existing.ref_revision_id = None
             session.flush()
-        return None
+        return existing
 
     ref = session.get(Revision, ref_revision_id)
     if ref is None:
         raise LookupError("引用版本不存在")
     if ref.scope_type != C.SCOPE_PROJECT:
         raise ValueError("只能引用开发策划（项目级）版本")
-    if ref.status == C.REV_DRAFT:
+    if ref.status != C.REV_PUBLISHED:
         raise ValueError("不能引用未发布的草稿版本")
 
-    if pin is None:
-        pin = RevisionRefPin(
+    existing = vs.find_ref(session, revision_id, C.SCOPE_PROJECT, ref.scope_id)
+    if existing is None:
+        existing = RevisionRef(
+            id=new_id(),
             revision_id=revision_id,
             ref_scope_type=ref.scope_type,
             ref_scope_id=ref.scope_id,
-            ref_revision_id=ref.id,
         )
-        session.add(pin)
-    else:
-        pin.ref_scope_type = ref.scope_type
-        pin.ref_scope_id = ref.scope_id
-        pin.ref_revision_id = ref.id
+        session.add(existing)
+    existing.ref_revision_id = ref.id
+    existing.mode = vs.REF_PINNED
+    existing.last_seen_revision_id = ref.id
     session.flush()
-    return pin
+    return existing
 
 
 def driving_style_of(session: Session, project_id: str, revision_id: str | None) -> str | None:
     if not revision_id:
         return None
-    profile = session.execute(
-        select(ProjectProfile).where(
-            ProjectProfile.revision_id == revision_id, ProjectProfile.project_id == project_id
-        )
-    ).scalar_one_or_none()
-    return profile.driving_style if profile else None
+    rows = fs.get_form_values(session, revision_id, C.DOMAIN_PROJECT_PROFILE)
+    return fs.decode_text(rows.get("driving_style"))
+
 
 # ================================================================== 平台开发
 # 平台下 8 个页面共用一条平台版本轨（scope=platform, scope_id=platform.id）。
-# 值仍然落在 metric_value / vehicle_source / page_form_value 三张通用表里，
+# 值仍然落在 metric_value / vehicle_source / form_value / note 四张通用表里，
 # 没有因为多出 8 个页面就多出 8 张表。
 
 def build_platform_page(
@@ -591,7 +623,7 @@ def build_platform_page(
     if rev is None:
         rev = vs.require_draft(session, C.SCOPE_PLATFORM, platform_id, "current")
 
-    sources = _load_sources(session, rev.id, None)
+    sources = _load_sources(session, rev.id)
     form_values = _load_form_values(session, rev.id)
 
     panels: list[PanelOut] = []
@@ -651,9 +683,10 @@ def _form_panel_out(
     defaults: dict[str, str] | None = None,
 ) -> PanelOut:
     section = panel.get("section_key") or ""
+    form_key = panel.get("form_key") or form_key_for(page_key, section)
     values = {}
     for field in panel["form_fields"]:
-        stored = form_values.get((page_key, section, field["field_key"]))
+        stored = form_values.get((form_key, "", field["field_key"]))
         # 没存过又属于"自动生成"的字段，用平台结构算出来的文本兜底
         if stored in (None, "") and defaults:
             stored = defaults.get(field["field_key"])
@@ -665,6 +698,7 @@ def _form_panel_out(
         editable=True,
         meta={
             "section_key": section,
+            "form_key": form_key,
             "fields": panel["form_fields"],
             "values": values,
         },
@@ -673,14 +707,8 @@ def _form_panel_out(
 
 
 def _scheme_label(session: Session, platform_id: str, category: str) -> str | None:
-    scheme = session.execute(
-        select(PlatformScheme).where(
-            PlatformScheme.platform_id == platform_id,
-            PlatformScheme.category == category,
-            PlatformScheme.domain == "suspension",
-        )
-    ).scalars().first()
-    return scheme.scheme_name if scheme else None
+    schemes = st.derive_schemes(session, platform_id, domain="suspension", category=category)
+    return schemes[0]["scheme_name"] if schemes else None
 
 
 def _auto_scheme_text(session: Session, platform_id: str, page_key: str, section_key: str) -> str | None:
@@ -742,6 +770,7 @@ def _vehicle_compare_panel(
     """车辆基本信息：平台方案列手填，竞品列取车型库，最后给一列优劣势。"""
     columns = [ColumnOut(**col) for col in expand_columns(panel, sources)]
     metrics = panel["compare_metrics"]
+    form_key = panel.get("form_key") or form_key_for("platform-target", "vehicle_basic")
 
     vehicle_ids = [s["vehicle_id"] for s in sources if s.get("vehicle_id")]
     vehicles = {
@@ -763,7 +792,7 @@ def _vehicle_compare_panel(
     values: dict[str, float] = {}
     for metric in metrics:
         key = metric["key"]
-        platform_value = form_values.get(("platform-target", "vehicle_basic", key))
+        platform_value = form_values.get((form_key, "", key))
         try:
             values[f"{key}|{C.DIM_PLATFORM}"] = float(platform_value) if platform_value not in (None, "") else None
         except (TypeError, ValueError):
@@ -844,63 +873,40 @@ def _docs_panel(session: Session, panel: dict, platform: Platform) -> PanelOut:
 
 def _load_form_values(session: Session, revision_id: str) -> dict[tuple[str, str, str], str]:
     rows = session.execute(
-        select(PageFormValue).where(PageFormValue.revision_id == revision_id)
+        select(FormValue).where(FormValue.revision_id == revision_id)
     ).scalars()
-    return {(row.page_key, row.section_key, row.field_key): row.value_text for row in rows}
+    return {(row.form_key, row.sub_key, row.field_key): row.value_text for row in rows}
 
 
 def write_form(session: Session, revision_id: str, items, actor_id: str | None = None) -> int:
-    """表单值 upsert：一行一格，写空就置空，不删行（保留"填过又清空"的痕迹）。"""
-    written = 0
+    """表单值 upsert：入参仍是 (page_key, section_key, field_key)，这里翻译成逻辑域 form_key。
+
+    写空就置空，不删行（保留"填过又清空"的痕迹）。
+    """
+    grouped: dict[str, dict[str, str | None]] = {}
     for item in items:
-        row = session.execute(
-            select(PageFormValue).where(
-                PageFormValue.revision_id == revision_id,
-                PageFormValue.page_key == item.page_key,
-                PageFormValue.section_key == (item.section_key or ""),
-                PageFormValue.field_key == item.field_key,
-            )
-        ).scalar_one_or_none()
-        if row is None:
-            row = PageFormValue(
-                id=new_id(),
-                revision_id=revision_id,
-                page_key=item.page_key,
-                section_key=item.section_key or "",
-                field_key=item.field_key,
-            )
-            session.add(row)
-        row.value_text = item.value_text
-        row.updated_by = actor_id
-        written += 1
-    session.flush()
+        form_key = form_key_for(item.page_key, item.section_key or "")
+        grouped.setdefault(form_key, {})[item.field_key] = item.value_text
+    written = 0
+    for form_key, values in grouped.items():
+        written += fs.set_form_values(session, revision_id, form_key, "", values, actor_id)
     return written
 
 
 def compose_platform_scheme(session: Session, platform_id: str) -> str:
-    """平台方案 = 悬架方案 + 动力总成方案 的组合文本。
+    """平台方案 = 悬架方案 + 动力总成方案 的组合文本（从 structure_row 派生）。"""
+    return st.platform_scheme_text(session, platform_id)
 
-    真接外部接口时这里换成"读接口返回的方案描述"；调用方（API）不变。
-    """
-    schemes = list(
-        session.execute(
-            select(PlatformScheme).where(PlatformScheme.platform_id == platform_id).order_by(PlatformScheme.sort_no)
-        ).scalars()
-    )
-    if not schemes:
-        return ""
-    suspension = [
-        f"{s.category} {s.scheme_name}" + (f"（轮距 {s.track_width_text}）" if s.track_width_text else "")
-        for s in schemes
-        if s.domain == "suspension"
-    ]
-    powertrain = [f"{s.category} {s.scheme_name}" for s in schemes if s.domain == "powertrain"]
-    parts = []
-    if suspension:
-        parts.append("悬架：" + "；".join(suspension))
-    if powertrain:
-        parts.append("动力总成：" + "；".join(powertrain))
-    return "\n".join(parts)
+
+def _suspension_text(session: Session, platform_id: str) -> str:
+    schemes = st.derive_schemes(session, platform_id, domain="suspension")
+    bits: list[str] = []
+    for s in schemes:
+        if s["category"] == "前悬架":
+            bits.insert(0, f"前：{s['scheme_name']}")
+        elif s["category"] == "后悬架":
+            bits.append(f"后：{s['scheme_name']}")
+    return " / ".join(bits)
 
 
 def build_dashboard(session: Session) -> list[dict]:
@@ -913,46 +919,23 @@ def build_dashboard(session: Session) -> list[dict]:
         project_rev = vs.get_draft(session, C.SCOPE_PROJECT, project.id) or vs.latest_published(
             session, C.SCOPE_PROJECT, project.id
         )
-        param = (
-            session.execute(
-                select(VehicleParam).where(
-                    VehicleParam.revision_id == project_rev.id, VehicleParam.sub_project_id == sub.id
-                )
-            ).scalar_one_or_none()
-            if project_rev
-            else None
+        profile_form = (
+            fs.get_form_values(session, project_rev.id, C.DOMAIN_PROJECT_PROFILE) if project_rev else {}
         )
-        profile = (
-            session.execute(
-                select(ProjectProfile).where(ProjectProfile.revision_id == project_rev.id)
-            ).scalar_one_or_none()
-            if project_rev
-            else None
+        param_form = (
+            fs.get_form_values(session, project_rev.id, C.DOMAIN_VEHICLE_PARAM, sub.id) if project_rev else {}
+        )
+        sub_form = (
+            fs.get_form_values(session, project_rev.id, C.DOMAIN_SUB_PROJECT, sub.id) if project_rev else {}
         )
         platform = session.get(Platform, sub.platform_id) if sub.platform_id else None
-        sub_profile = (
-            session.execute(
-                select(SubProjectProfile).where(
-                    SubProjectProfile.revision_id == project_rev.id, SubProjectProfile.sub_project_id == sub.id
-                )
-            ).scalar_one_or_none()
-            if project_rev
-            else None
-        )
         published_platform = (
             vs.latest_published(session, C.SCOPE_PLATFORM, platform.id) if platform else None
         )
-        # 悬架方案：把 scheme id 翻成「前：单球头麦弗逊 / 后：上单下双球头双横臂」
-        suspension = ""
-        if sub_profile is not None:
-            front = session.get(PlatformScheme, sub_profile.front_scheme_id) if sub_profile.front_scheme_id else None
-            rear = session.get(PlatformScheme, sub_profile.rear_scheme_id) if sub_profile.rear_scheme_id else None
-            bits: list[str] = []
-            if front is not None:
-                bits.append(f"前：{front.scheme_name}")
-            if rear is not None:
-                bits.append(f"后：{rear.scheme_name}")
-            suspension = " / ".join(bits)
+
+        # 悬架方案：从平台结构行派生「前：单球头麦弗逊 / 后：上单下双球头双横臂」
+        suspension = _suspension_text(session, platform.id) if platform else ""
+
         # 部件配置：引用平台结构行，按 module_key 归类成一句人话
         part_text: dict[str, str] = {}
         if project_rev is not None:
@@ -980,27 +963,22 @@ def build_dashboard(session: Session) -> list[dict]:
                     name = (row.attrs or {}).get("_name") or row.row_key
                     part_text.setdefault(choice.module_key, "")
                     part_text[choice.module_key] += ("、" if part_text[choice.module_key] else "") + str(name)
-        brand_name = profile.brand_code if profile else None
-        if profile and profile.brand_code:
-            brand = session.execute(
-                select(Brand).where(Brand.code == profile.brand_code)
-            ).scalar_one_or_none()
-            if brand is not None:
-                brand_name = brand.name
-        milestones = {}
-        if project_rev:
-            plan = session.execute(
-                select(MilestonePlan).where(
-                    MilestonePlan.revision_id == project_rev.id, MilestonePlan.sub_project_id == sub.id
-                )
-            ).scalar_one_or_none()
-            if plan:
+
+        brand_code = fs.decode_text(profile_form.get("brand_code"))
+        brand_name = C.BRAND_NAMES.get(brand_code, brand_code) if brand_code else None
+
+        milestones: dict = {}
+        if project_rev is not None:
+            milestone_row = fs.get_form_row(
+                session, project_rev.id, C.DOMAIN_MILESTONE, sub.id, sub.id
+            )
+            if milestone_row is not None:
+                data = milestone_row.data or {}
                 milestones = {
-                    m.node_code: m.date_value.isoformat() if m.date_value else None
-                    for m in session.execute(
-                        select(MilestoneItem).where(MilestoneItem.plan_id == plan.id)
-                    ).scalars()
+                    code: (entry.get("date_value") if isinstance(entry, dict) else None)
+                    for code, entry in data.items()
                 }
+
         rows.append(
             {
                 "project_id": project.id,
@@ -1010,19 +988,19 @@ def build_dashboard(session: Session) -> list[dict]:
                 "sub_project_name": sub.name,
                 "platform_id": platform.id if platform else None,
                 "platform_name": platform.name if platform else None,
-                "perf_manager": profile.perf_manager if profile else None,
+                "perf_manager": fs.decode_text(profile_form.get("perf_manager")),
                 "brand": brand_name,
-                "sales_region": profile.sales_region if profile else None,
-                "drive_type": param.drive_type if param else None,
-                "energy_type": param.energy_type if param else None,
-                "steering_type": param.steering_type if param else None,
-                "rear_steer_type": param.rear_steer_type if param else None,
+                "sales_region": fs.decode_text(profile_form.get("sales_region")),
+                "drive_type": fs.decode_text(param_form.get("drive_type")),
+                "energy_type": fs.decode_text(param_form.get("energy_type")),
+                "steering_type": fs.decode_text(param_form.get("steering_type")),
+                "rear_steer_type": fs.decode_text(param_form.get("rear_steer_type")),
                 "suspension": suspension or None,
                 "damper_config": part_text.get("damper") or None,
                 "spring_config": part_text.get("spring") or None,
                 "tire_config": part_text.get("tire") or None,
-                "front_scheme_id": sub_profile.front_scheme_id if sub_profile else None,
-                "rear_scheme_id": sub_profile.rear_scheme_id if sub_profile else None,
+                "front_scheme_id": fs.decode_text(sub_form.get("front_scheme_id")),
+                "rear_scheme_id": fs.decode_text(sub_form.get("rear_scheme_id")),
                 "milestones": milestones,
                 "platform_docs_version": f"V{published_platform.rev_no}" if published_platform else None,
                 "doc_warning": published_platform is None,
