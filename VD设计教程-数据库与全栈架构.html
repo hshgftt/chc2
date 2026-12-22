@@ -481,12 +481,10 @@ ol.tight li{margin:4px 0}
 
     <div class="hl-body">
       <div class="qa">
-        <div class="qa">
           <div class="k">问题</div><div class="v">需求明确说「字段来自平台表格结构接口」「页面组件以后会换」。如果按页面建表，接口加一个部件模块、或者目标定义换一套组件，就要改 DDL + 改 ORM + 改接口 + 改前端字段映射。</div>
           <div class="k">方案</div><div class="v">数据库只管四件事：<b>实体</b>（谁）、<b>结构</b>（有哪些行和字段）、<b>版本</b>（哪次快照）、<b>值</b>（每格是多少）。「页面长什么样」不落库，是后端常量 <code>app/views.py</code> 里的 <code>VIEWS</code> 字典，读的时候实时拼成 <code>PageView</code> payload 下发。</div>
           <div class="k">怎么拼</div><div class="v"><code>views.py</code> 里每个页面是 <code>{page_key, title, scope, domains, panels[]}</code>；每个面板声明 <code>layout</code>（渲染形态）、<code>module_key</code>（结构模块）、<code>roles</code>（列维度）、<code>editable_roles</code>（哪些列可填）、<code>judge</code>（走哪种判定）、<code>bds</code>、<code>form_key</code>。<code>pageview.build_page()</code> 拿配方 → 查结构行 + 值 → 算判定 → 返回整页 JSON。前端按 <code>layout</code> 选组件，不硬编码任何字段名。</div>
           <div class="k">收益</div><div class="v">① 接口新增一个衬套行/字段 → 同步数据即可，零 DDL、零前端改动；<br>② 目标定义页换组件 → 只改配方或前端的分发表，数据层不动；<br>③ 一套引擎同时服务车型目标定义、平台 8 个页面、结构驱动的部件模块页。</div>
-        </div>
       </div>
 
       <h4>配方里的 7 种 layout（前端一一对应组件）</h4>
@@ -494,13 +492,13 @@ ol.tight li{margin:4px 0}
         <table class="tbl">
           <thead><tr><th>layout</th><th>渲染形态</th><th>前端组件</th><th>典型页面</th></tr></thead>
           <tbody>
-            <tr><td><code>metric_by_dim</code></td><td>行=指标，列=维度（本项目 / 基础车 / 核心竞品 / 市场竞品），行尾带判定徽标</td><td><code>PanelTable.vue</code> + <code>ValueCell.vue</code></td><td>目标定义：主观一级/二级、平顺性/操控/转向客观目标</td></tr>
-            <tr><td><code>field_by_dim</code></td><td>行=结构实例（衬套、硬点…），列=字段 × 维度</td><td><code>PanelTable.vue</code></td><td>平台「系统&amp;零部件性能目标」、<code>/s/:id/modules</code></td></tr>
-            <tr><td><code>form</code></td><td>逻辑域表单（脏值检测 + 一次保存）</td><td><code>FormPanel.vue</code></td><td>平台基本信息、仿真方案、设计原则</td></tr>
-            <tr><td><code>vehicle_compare</code></td><td>本平台手填 vs 竞品只读 vs 优劣势判定</td><td><code>CompareTable.vue</code></td><td>平台目标 · 车辆基本信息</td></tr>
-            <tr><td><code>sources</code></td><td>来源车型选择（基础车 / 竞品）</td><td><code>SourcePicker.vue</code></td><td>目标定义页头、平台输入</td></tr>
-            <tr><td><code>docs</code></td><td>体系文件清单（按最新已发布版本生成，不存内容）</td><td><code>DocList.vue</code></td><td>平台 · 体系文件</td></tr>
-            <tr><td><code>placeholder</code></td><td>保留入口</td><td><code>PlatformPageView.vue</code></td><td>虚拟调校、实车验证</td></tr>
+            <tr><td class="nowrap"><code>metric_by_dim</code></td><td>行=指标，列=维度（本项目 / 基础车 / 核心竞品 / 市场竞品），行尾带判定徽标</td><td><code>PanelTable.vue</code> + <code>ValueCell.vue</code></td><td>目标定义：主观一级/二级、平顺性/操控/转向客观目标</td></tr>
+            <tr><td class="nowrap"><code>field_by_dim</code></td><td>行=结构实例（衬套、硬点…），列=字段 × 维度</td><td><code>PanelTable.vue</code></td><td>平台「系统&amp;零部件性能目标」、<code>/s/:id/modules</code></td></tr>
+            <tr><td class="nowrap"><code>form</code></td><td>逻辑域表单（脏值检测 + 一次保存）</td><td><code>FormPanel.vue</code></td><td>平台基本信息、仿真方案、设计原则</td></tr>
+            <tr><td class="nowrap"><code>vehicle_compare</code></td><td>本平台手填 vs 竞品只读 vs 优劣势判定</td><td><code>CompareTable.vue</code></td><td>平台目标 · 车辆基本信息</td></tr>
+            <tr><td class="nowrap"><code>sources</code></td><td>来源车型选择（基础车 / 竞品）</td><td><code>SourcePicker.vue</code></td><td>目标定义页头、平台输入</td></tr>
+            <tr><td class="nowrap"><code>docs</code></td><td>体系文件清单（按最新已发布版本生成，不存内容）</td><td><code>DocList.vue</code></td><td>平台 · 体系文件</td></tr>
+            <tr><td class="nowrap"><code>placeholder</code></td><td>保留入口</td><td><code>PlatformPageView.vue</code></td><td>虚拟调校、实车验证</td></tr>
           </tbody>
         </table>
       </div>
